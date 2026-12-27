@@ -22,6 +22,11 @@
         "id": "rpi-sessions.refresh",
         "title": "Refresh RPI Sessions"
       }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
     ]
   },
   "capabilities": [

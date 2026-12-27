@@ -1,9 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import readline from "node:readline/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+
+const logDecoder = new TextDecoder("utf8");
+const sessionCursors = new Map();
+const codexTitleCache = {};
+const codexTitleCursor = createSessionCursor();
 
 function norm(p) {
   return p ? p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() : "";
@@ -42,21 +46,198 @@ function isMeaningfulUserText(text) {
 async function readCodexTitles() {
   const indexPath = path.join(os.homedir(), ".codex", "session_index.jsonl");
   if (!fs.existsSync(indexPath)) return {};
-  const titles = {};
+  const stat = fs.statSync(indexPath);
   try {
-    const reader = readline.createInterface({
-      input: fs.createReadStream(indexPath, { encoding: "utf8" }),
-      crlfDelay: Infinity
-    });
-    for await (const line of reader) {
-      let event;
-      try { event = JSON.parse(line); } catch (e) { continue; }
-      if (event.id && typeof event.thread_name === "string" && event.thread_name.trim()) {
-        titles[event.id] = event.thread_name.trim();
-      }
-    }
+    await readSessionLogUpdates(indexPath, codexTitleCursor, stat,
+      () => { for (const key of Object.keys(codexTitleCache)) delete codexTitleCache[key]; },
+      line => {
+        let event;
+        try { event = JSON.parse(line); } catch (e) { return; }
+        if (event.id && typeof event.thread_name === "string" && event.thread_name.trim()) {
+          codexTitleCache[event.id] = event.thread_name.trim();
+        }
+      });
   } catch (e) {}
-  return titles;
+  return codexTitleCache;
+}
+
+function createSessionCursor() {
+  return {
+    initialized: false,
+    size: 0,
+    mtimeMs: 0,
+    pending: null,
+    header: null,
+    meta: null,
+    currentCwd: null,
+    firstUser: null,
+    lastMessage: null,
+    lastUser: null,
+    messageCount: 0,
+    lastTs: null,
+    sessionName: null
+  };
+}
+
+async function readSessionLogUpdates(filePath, cursor, stat, resetCursor, onLine) {
+  const changed = !cursor.initialized || stat.size !== cursor.size || stat.mtimeMs !== cursor.mtimeMs;
+  if (!changed) return;
+  const reset = !cursor.initialized || stat.size < cursor.size ||
+    (stat.size === cursor.size && stat.mtimeMs !== cursor.mtimeMs);
+  if (reset) {
+    cursor.size = 0;
+    cursor.pending = null;
+    resetCursor(cursor);
+  }
+  cursor.initialized = true;
+  const length = stat.size - cursor.size;
+  if (length <= 0) {
+    cursor.size = stat.size;
+    cursor.mtimeMs = stat.mtimeMs;
+    return;
+  }
+  const handle = await fs.promises.open(filePath, "r");
+  try {
+    const bytes = Buffer.allocUnsafe(length);
+    const read = await handle.read(bytes, 0, length, cursor.size);
+    const chunk = bytes.subarray(0, read.bytesRead);
+    const combined = cursor.pending ? Buffer.concat([cursor.pending, chunk]) : chunk;
+    const boundary = combined.lastIndexOf(0x0a);
+    if (boundary >= 0) {
+      cursor.pending = Buffer.from(combined.subarray(boundary + 1));
+      const complete = logDecoder.decode(combined.subarray(0, boundary + 1));
+      for (const line of complete.split(/\r?\n/)) {
+        if (line) onLine(line);
+      }
+    } else {
+      cursor.pending = Buffer.from(combined);
+    }
+    cursor.size = stat.size;
+    cursor.mtimeMs = stat.mtimeMs;
+  } finally {
+    await handle.close();
+  }
+}
+
+function resetRpiCursor(cursor) {
+  cursor.header = null;
+  cursor.firstUser = null;
+  cursor.lastMessage = null;
+  cursor.lastUser = null;
+  cursor.messageCount = 0;
+  cursor.lastTs = null;
+  cursor.sessionName = null;
+}
+
+function processRpiLine(cursor, line) {
+  let event;
+  try { event = JSON.parse(line); } catch (e) { return; }
+  if (!cursor.header && event.kind === "header") {
+    cursor.header = event;
+    return;
+  }
+  if (event.kind === "fact" && event.fact === "name") {
+    cursor.sessionName = typeof event.name === "string" ? event.name.trim() : null;
+    return;
+  }
+  if (event.kind !== "entry" || !event.message?.role) return;
+  cursor.messageCount++;
+  const content = typeof event.message.content === "string" ? event.message.content : "";
+  if (event.message.role === "user" && !cursor.firstUser && content.length > 2 &&
+    !content.startsWith("Windows PowerShell") && isMeaningfulUserText(content)) {
+    cursor.firstUser = content.slice(0, 500);
+  }
+  if (event.message.role === "user" && content.length > 2 && isMeaningfulUserText(content)) {
+    cursor.lastUser = content.slice(0, 300);
+  }
+  if (event.message.role === "assistant" && content.length > 0) {
+    cursor.lastMessage = content.slice(0, 300);
+  }
+  if (event.timestamp) cursor.lastTs = event.timestamp;
+}
+
+function rpiSessionFromCursor(cursor, stat) {
+  const header = cursor.header;
+  if (!header || header.kind !== "header") return null;
+  if (header.parentSessionId || header.legacyParentSessionPath) return null;
+  const lastTs = Number(cursor.lastTs) || Number(header.createdAt) || stat.mtimeMs;
+  return {
+    id: header.id,
+    agent: "rpi",
+    title: cursor.sessionName || cursor.firstUser || ("Session " + header.id.slice(0, 8)),
+    cwd: header.cwd || null,
+    workspaceId: null,
+    createdAt: header.createdAt,
+    updatedAt: lastTs,
+    messageCount: cursor.messageCount,
+    running: false,
+    source: "rpi",
+    firstMessage: cursor.firstUser,
+    lastMessage: cursor.lastMessage,
+    lastUserMessage: cursor.lastUser
+  };
+}
+
+function resetCodexCursor(cursor) {
+  cursor.meta = null;
+  cursor.currentCwd = null;
+  cursor.firstUser = null;
+  cursor.lastMessage = null;
+  cursor.lastUser = null;
+  cursor.messageCount = 0;
+  cursor.lastTs = null;
+}
+
+function processCodexLine(cursor, line) {
+  let event;
+  try { event = JSON.parse(line); } catch (e) { return; }
+  if (event.type === "session_meta") {
+    cursor.meta = event.payload;
+    return;
+  }
+  if (event.type === "turn_context" && event.payload?.cwd) {
+    cursor.currentCwd = event.payload.cwd;
+    return;
+  }
+  if (event.type !== "response_item" || !event.payload?.role) return;
+  const item = event.payload;
+  const texts = Array.isArray(item.content) ? item.content : [];
+  const text = texts
+    .filter(item => item.type === "input_text" || item.type === "output_text")
+    .map(item => item.text)
+    .join(" ");
+  cursor.messageCount++;
+  if (item.role === "user" && !cursor.firstUser && text.length > 2 && isMeaningfulUserText(text)) {
+    cursor.firstUser = text.slice(0, 500);
+  }
+  if (item.role === "user" && text.length > 2 && isMeaningfulUserText(text)) {
+    cursor.lastUser = text.slice(0, 300);
+  }
+  if (item.role === "assistant" && text.length > 0) {
+    cursor.lastMessage = text.slice(0, 300);
+  }
+  if (event.timestamp) cursor.lastTs = new Date(event.timestamp).getTime();
+}
+
+function codexSessionFromCursor(cursor, stat) {
+  const payload = cursor.meta;
+  if (!payload?.id) return null;
+  if (payload.source && payload.source.subagent) return null;
+  return {
+    id: payload.id,
+    agent: "codex",
+    title: codexTitleCache[payload.id] || cursor.firstUser || ("Codex " + payload.id.slice(0, 8)),
+    cwd: cursor.currentCwd || payload.cwd || null,
+    workspaceId: null,
+    createdAt: payload.timestamp ? new Date(payload.timestamp).getTime() : stat.mtimeMs,
+    updatedAt: Number(cursor.lastTs) || stat.mtimeMs,
+    messageCount: cursor.messageCount,
+    running: false,
+    source: "codex",
+    firstMessage: cursor.firstUser,
+    lastMessage: cursor.lastMessage,
+    lastUserMessage: cursor.lastUser
+  };
 }
 
 function resolveMovedCwd(cwd, workspaces) {
@@ -111,7 +292,7 @@ function isActiveTerminalPane(layout, terminalId) {
   const tab = root.tabs.find(item => item.tabId === root.activeTabId);
   if (!tab) return false;
   const pane = collectTerminalPanes(tab.panes).find(item => item.handle === terminalId);
-  return Boolean(pane && pane.active === true && tab.activeLeafId === pane.leafId);
+  return Boolean(pane && (pane.active === true || tab.activeLeafId === pane.leafId));
 }
 
 async function readTerminalLayout(workspaceId, report) {
@@ -216,13 +397,15 @@ export default function activate(orca) {
     const terminalState = statusFromTerminalTitle(target.title) || normalizeRuntimeStatus(target.state);
     report("工作区「" + workspaceName + "」找到终端 " + terminalName);
     const containsTarget = context => context?.terminals?.some(term => term.id === terminalId);
+    const isOnlyVisibleTarget = context => context?.workspaceId === workspaceId &&
+      containsTarget(context) && context.terminals.length === 1;
     let context = await orca.host.call("workspace.readContext");
     report("聚焦前 workspace.readContext", { workspaceId: context?.workspaceId, terminalIds: context?.terminals?.map(term => term.id), target: terminalId });
     if (context?.workspaceId === workspaceId) {
       const layout = await readTerminalLayout(workspaceId, report);
-      const active = isActiveTerminalPane(layout, terminalId);
+      const active = isActiveTerminalPane(layout, terminalId) || isOnlyVisibleTarget(context);
       report("当前终端状态", { workspaceId, target: terminalId, active: active,
-        layoutFound: Boolean(layout) });
+        layoutFound: Boolean(layout), onlyVisibleTarget: isOnlyVisibleTarget(context) });
       if (active) {
         report("目标已是当前终端，无需聚焦");
         return { ok: true, terminalId, existing: true, alreadyFocused: true };
@@ -238,6 +421,16 @@ export default function activate(orca) {
       }
       if (!containsTarget(context)) throw new Error("工作区尚未显示目标终端，请稍后重试。");
       report("已切换到工作区「" + workspaceName + "」");
+      if (target.agent === "codex") {
+        const layout = await readTerminalLayout(workspaceId, report);
+        if (isActiveTerminalPane(layout, terminalId) || isOnlyVisibleTarget(context)) {
+          report("工作区切换后目标已是当前终端，无需重复聚焦");
+          return { ok: true, terminalId, existing: true, alreadyFocused: true };
+        }
+        report("跳过 terminal.focus", { terminalId, state: terminalState,
+          reason: "workspace.open may already activate a Windows Codex TUI; repeated focus can exit it" });
+        return { ok: true, terminalId, existing: true, focusDeferred: true, state: terminalState };
+      }
     } else {
       report("已在工作区「" + workspaceName + "」，无需切换");
     }
@@ -250,6 +443,11 @@ export default function activate(orca) {
       report("跳过 terminal.focus", { terminalId, state: terminalState,
         reason: "visual layout unavailable; Windows Codex TUI focus reporting can exit the active session" });
       return { ok: true, terminalId, existing: true, focusDeferred: true, state: terminalState };
+    }
+    const preFocusLayout = await readTerminalLayout(workspaceId, report);
+    if (isActiveTerminalPane(preFocusLayout, terminalId) || isOnlyVisibleTarget(context)) {
+      report("terminal.focus 前目标已是当前终端，已跳过");
+      return { ok: true, terminalId, existing: true, alreadyFocused: true };
     }
     report("调用 terminal.focus", { workspaceId, terminalId });
     const result = await orca.host.call("terminal.focus", { terminalId });
@@ -358,6 +556,54 @@ export default function activate(orca) {
     const status = normalizeRuntimeStatus(input.status);
     await orca.storage.set("status:" + input.agent + ":" + input.id, status);
     return { ok: true, status };
+  });
+
+  orca.panels.handle("sessions.runtime", async () => {
+    const inventory = await orca.host.call("workspace.list");
+    const { agents, incomplete } = await listAllAgents(inventory.workspaces);
+    return {
+      at: Date.now(),
+      incomplete,
+      agents: agents.map(agent => ({
+        agent: agent.agent,
+        sessionId: agent.sessionId || null,
+        terminalId: agent.terminalId || null,
+        workspaceId: agent.workspaceId,
+        state: resolveTerminalState(agent),
+        title: agent.title || null
+      }))
+    };
+  });
+
+  orca.panels.handle("sessions.catalog", async input => {
+    const limit = Math.max(1, Number(input?.limit) || 10);
+    const days = Number(input?.days) > 0 ? Number(input.days) : null;
+    const cutoff = days ? Date.now() - days * 86400000 : 0;
+    const agent = input?.agent || "all";
+    const sessions = [];
+    if (agent !== "codex") {
+      sessions.push(...await scanRpiSessions(limit, cutoff));
+    }
+    if (agent !== "rpi") {
+      sessions.push(...await scanCodexSessions(limit, cutoff));
+    }
+    const localBySessionId = new Map(sessions.map(session => [session.id, session]));
+    if (orca.host.has("agent.listSessions")) {
+      const result = await orca.host.call("agent.listSessions", { limit: 200 });
+      for (const historySession of result.sessions) {
+        const local = localBySessionId.get(historySession.sessionId);
+        if (!local) continue;
+        local.workspaceId = historySession.workspaceId || local.workspaceId;
+        local.branch = historySession.branch || local.branch || null;
+        local.hostId = historySession.hostId || null;
+        local.running = Boolean(historySession.running);
+        if (!local.title && historySession.title) local.title = historySession.title;
+        if (historySession.updatedAt) local.updatedAt = historySession.updatedAt;
+        if (historySession.messageCount != null) local.messageCount = historySession.messageCount;
+      }
+    }
+    sessions.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+    return { available: true, truncated: false, sessions: sessions.slice(0, limit) };
   });
 
   orca.panels.handle("sessions.markRead", async (input) => {
@@ -490,6 +736,10 @@ export default function activate(orca) {
     return "Refreshed";
   });
 
+  orca.events.on("agent.status.changed", payload => {
+    orca.panels.post("sessions.runtime", payload);
+  });
+
   async function scanRpiSessions(limit, cutoff) {
     const sessionsDir = path.join(os.homedir(), ".rpi", "sessions");
     if (!fs.existsSync(sessionsDir)) return [];
@@ -524,60 +774,16 @@ export default function activate(orca) {
       const filePath = candidate.filePath;
       const stat = candidate.stat;
       try {
-        let header = null;
-        let firstUser = null;
-        let sessionName = null;
-        let lastMsg = null;
-        let lastUser = null;
-        let msgCount = 0;
-        let lastTs = null;
-        const reader = readline.createInterface({
-          input: fs.createReadStream(filePath, { encoding: "utf8" }),
-          crlfDelay: Infinity
-        });
-
-        let lineIndex = 0;
-        for await (const line of reader) {
-          let event;
-          try { event = JSON.parse(line); } catch (e) { lineIndex++; continue; }
-          if (lineIndex === 0) {
-            header = event;
-          } else if (event.kind === "fact" && event.fact === "name") {
-            sessionName = typeof event.name === "string" ? event.name.trim() : null;
-          } else if (event.kind === "entry" && event.message && event.message.role) {
-            msgCount++;
-            const content = typeof event.message.content === "string" ? event.message.content : "";
-            if (event.message.role === "user" && !firstUser && content.length > 2 && !content.startsWith("Windows PowerShell") && isMeaningfulUserText(content)) {
-              firstUser = content.slice(0, 500);
-            }
-            if (event.message.role === "user" && content.length > 2 && isMeaningfulUserText(content)) {
-              lastUser = content.slice(0, 300);
-            }
-            if (event.message.role === "assistant" && content.length > 0) lastMsg = content.slice(0, 300);
-            if (event.timestamp) lastTs = event.timestamp;
-          }
-          lineIndex++;
+        let cursor = sessionCursors.get(filePath);
+        if (!cursor) {
+          cursor = createSessionCursor();
+          sessionCursors.set(filePath, cursor);
         }
-
-        if (!header || header.kind !== "header") continue;
-        if (header.parentSessionId || header.legacyParentSessionPath) continue;
-        lastTs = Number(lastTs) || Number(header.createdAt) || stat.mtimeMs;
-        if (cutoff && lastTs < cutoff) continue;
-        latest.set(header.id, {
-          id: header.id,
-          agent: "rpi",
-          title: sessionName || firstUser || ("Session " + header.id.slice(0, 8)),
-          cwd: header.cwd || null,
-          workspaceId: null,
-          createdAt: header.createdAt,
-          updatedAt: lastTs,
-          messageCount: msgCount,
-          running: false,
-          source: "rpi",
-          firstMessage: firstUser,
-          lastMessage: lastMsg,
-          lastUserMessage: lastUser
+        await readSessionLogUpdates(filePath, cursor, stat, resetRpiCursor, line => {
+          processRpiLine(cursor, line);
         });
+        const session = rpiSessionFromCursor(cursor, stat);
+        if (session && (!cutoff || session.updatedAt >= cutoff)) latest.set(session.id, session);
       } catch (e3) {}
     }
     return [...latest.values()].filter(function(s) {
@@ -622,69 +828,16 @@ export default function activate(orca) {
 
       try {
         const stat = candidate.stat;
-        const reader = readline.createInterface({
-          input: fs.createReadStream(candidate.fullPath, { encoding: "utf8" }),
-          crlfDelay: Infinity
-        });
-        let meta = null;
-        let firstUser = null;
-        let lastMsg = null;
-        let lastUser = null;
-        let msgCount = 0;
-        let lastTs = null;
-        let currentCwd = null;
-
-        for await (const line of reader) {
-          let event;
-          try { event = JSON.parse(line); } catch (e) { continue; }
-
-          if (event.type === "session_meta") {
-            meta = event.payload;
-            continue;
-          }
-          if (event.type === "turn_context" && event.payload?.cwd) {
-            currentCwd = event.payload.cwd;
-            continue;
-          }
-          if (event.type !== "response_item" || !event.payload || !event.payload.role) continue;
-
-          const item = event.payload;
-          const texts = Array.isArray(item.content) ? item.content : [];
-          const text = texts
-            .filter(function(t) { return t.type === "input_text" || t.type === "output_text"; })
-            .map(function(t) { return t.text; })
-            .join(" ");
-          msgCount++;
-          if (item.role === "user" && !firstUser && text.length > 2 && isMeaningfulUserText(text)) {
-            firstUser = text.slice(0, 500);
-          }
-          if (item.role === "user" && text.length > 2 && isMeaningfulUserText(text)) {
-            lastUser = text.slice(0, 300);
-          }
-          if (item.role === "assistant" && text.length > 0) lastMsg = text.slice(0, 300);
-          if (event.timestamp) lastTs = new Date(event.timestamp).getTime();
+        let cursor = sessionCursors.get(candidate.fullPath);
+        if (!cursor) {
+          cursor = createSessionCursor();
+          sessionCursors.set(candidate.fullPath, cursor);
         }
-
-        if (!meta || !meta.id) continue;
-        if (meta.source && meta.source.subagent) continue;
-
-        const payload = meta;
-        if (!payload || !payload.id) continue;
-        latest.set(payload.id, {
-          id: payload.id,
-          agent: "codex",
-          title: codexTitles[payload.id] || firstUser || ("Codex " + payload.id.slice(0, 8)),
-          cwd: currentCwd || payload.cwd || null,
-          workspaceId: null,
-          createdAt: payload.timestamp ? new Date(payload.timestamp).getTime() : stat.mtimeMs,
-          updatedAt: Number(lastTs) || stat.mtimeMs,
-          messageCount: msgCount,
-          running: false,
-          source: "codex",
-          firstMessage: firstUser,
-          lastMessage: lastMsg,
-          lastUserMessage: lastUser
+        await readSessionLogUpdates(candidate.fullPath, cursor, stat, resetCodexCursor, line => {
+          processCodexLine(cursor, line);
         });
+        const session = codexSessionFromCursor(cursor, stat);
+        if (session && (!cutoff || session.updatedAt >= cutoff)) latest.set(session.id, session);
       } catch (e4) {}
     }
 
