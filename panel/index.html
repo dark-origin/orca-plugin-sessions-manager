@@ -111,6 +111,18 @@
     .side { flex-shrink: 0; text-align: right; display: flex; flex-direction: column; justify-content: space-between; }
     .time { color: var(--muted); font-size: 11px; white-space: nowrap; }
     .dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+    .state {
+      padding: 1px 6px; border-radius: 999px; font-size: 10px;
+      font-weight: 750; background: var(--soft); color: var(--muted); white-space: nowrap;
+    }
+    .state.working, .dot.working { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+    .dot.working { background: var(--accent); }
+    .state.done, .dot.done { background: color-mix(in srgb, #22c55e 18%, transparent); color: #22c55e; }
+    .dot.done { background: #22c55e; }
+    .state.failed, .dot.failed { background: color-mix(in srgb, #ef4444 18%, transparent); color: #ef4444; }
+    .dot.failed { background: #ef4444; }
+    .state.waiting, .dot.waiting { background: color-mix(in srgb, #f59e0b 18%, transparent); color: #f59e0b; }
+    .dot.waiting { background: #f59e0b; }
 
     .empty, .status {
       height: 100%; display: grid; place-content: center; justify-items: center;
@@ -169,6 +181,9 @@
     var refreshQueued = false;
     var refreshTimer = null;
     var autoRefresh = false;
+    var statuses = new Map();
+    var currentSessions = [];
+    var RPI_LOGO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADwAAAA8CAYAAAA6/NlyAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAplSURBVGhDzZsHrK1FFYWxYMVCVOwNsQtqxIINsUTEjgqWSLEEK9ZYY2xoQGMXLIhGrDGKihqwxC4oYBfFWEAFBWwI9rbMR2bfrLv+mXP+c1+JO1kv70zZM2v+mT179szdRtI2WwFflHSu4YyGvxhe0am32TFJ2CAuYsg88NMZhN/TqTdH90qYJKyAq0l6kaTvGN7VKXdlSf80QPj7kn4YhPmddS8v6STDpyXtL+mSnbKzMEmYgUtJOkTSXyX921Adf4OVvYykZwXhB1v++0PHbSRdrOVtL+lESac3/MfwS0kP7PRtKSYJS3A3SadK+q+hOusdeo6kr0j6W6RDeAfTd3Cn7h8lfVTSlyK9B5bBtTr9HGKSsADbSfpXwzLCI5wVOndboe4IX+30dYhJwgKMCDPtXt7pSA9fC52XXYHw49uAZfoWJ+zC1CUP4/KjQedZ619o6/62Hb0PkPSWZsiyboG1TlnW9bFbizDAUrp83PKuKennho9J2lvSFSTtJekFkl4v6a0GiL5K0tMl3UnSNdr/v25gPV+0tXHFNoBOGL3ZzyEmCUvw/CD8j9bJyqdjAJJ8faY7hmqO0Pk/STqmDVTpKrLgwM7X36nTzyEmCUtwkKQ/N6KFW7Y8ptsTJH1K0gXRqTmS5X4l6ShJe9pWlYSxCbfr9HOISUIzJI82XLulPyQac8J3bl/HjdmmEvb635Z09Q5hBh9cr3li7OP0s5DcuoRfE0rBd9tm72nnSPqepD0k/aGljQjjRb1X0vMk7SvpPpLu37wmfOhPSPp1h7Drow/7STpP0vlGFuCBnRltYmDvkPyS7HUk/b1DuIeTW+drq8oO8vXfIen62egC3LtN02ojBxBjCIkiPCoH6BPOy7o2skEMRm9rcTDCWOsDjGgCogxe6p+L3SV9c0AE0iyhmlUgy7k81nV7I7tEpyGexgdAeJ/BwLCOu2tnA7iEpNeabhem/0MHhPHns+zFS683wMknCd+6jTbruvAkSb8PpVXnQZ2ObyoO6xBGPtsGpPDstkW9Mgu2M8CF+lwxm7wTPrrTOEfCH7fBcKH8YzrlNwf4Oh+M9kqOjH0aXE7Sb6Pc6yrfC0LYj2oYhvuGMgxKTxjd7OjmBEdS3NMUBvppVg7ytcu4DAmXmXfinGfJZ49jjbiQ/8xOB7cE8OVxM10g9ru23gkKHDdY113CdxwQZpvCh2WNp7BesmMJjOEjDJmPC1rgEJL5jm2bE5Jf8B6SHhlLsnCapKuWjlR4c0lnDwh/Ixr5TYtopI7EG9uaKrzbwPblnWO7yfqJu3YIHzEg/Mk2M9bqpzKA4+6VIIxbl0dDvKas2wOEl8kqhMGXoz5HyyTMTL101k1FIF1L3DY2bxf2Yqxh1k1w9MuvsUjQi9uZehJMYV+jfAwOL+kIEVFZVzcVgc9FJSzwO6Njh3bqOXDkqVM65gplmVFz9nO+qpNmoHB3PY3T3bp6/EMUEYPBmmKdpi+Ndf5FdKyOhCNwuPeGHfi3HNoZNNxElyLMIR+/OvU6MKKu99VtdnoaIWEuAd4s6YmSdqWiF6gGCzR8pRgAooqLguKswyRJPVw+pmwKQXrXX8aSwVhzCTvgEOFtsPQI3SZh130aFV2SMIf5W0Slz3cadxB/cqFhvmp1IqXS2U/Tg3tYR38BJ4MBLHB8ZNfw4H4SPrtH+FvNN31U279Y+D5qbCXZeIEvwgHChSsVvuIywh/oEH57pw0H53GWW4G0W0l6SrsFyQD++Un4cR2l7HtOGMubZQo36JDC2XAhn8ZdJ+Br4Cm5sP6yDQf5nIYKmQ+Y6mvBAhJcOPZlhST8kk6Zwk2jLAE8rKcLHbu93ToUKPvkKIvVzTYcx88g/JFFhF/cHHWvUJ5NAWuYSgtJGLcuCROGrfI4EH7vdPeov4wwh5lFhPEQT1hEmJHmlISRIWaM1cMaOuH3dRQXIFyXX4C4dRKGGNuHO/qAdLYqFwizJol7FZgd1R6WvK5eAWmEkomfYYs8usqOc96IMAd8gOW7cXSMa1Hq4WlhVAoQ+IGB4xxOC2FWF9floPNEWFxwgtjTvVyta76eLwkOFTtG2SR8JhWJRnpFCPtvgupeEXPPqYVbQJeahi58tbmE0z9G+KIjwveL9A+3qKYviSR8bE0NjmUc9gmnZPiGa5K8YsGXTcLIiLB3IokyqCyTrMv2htMzIvy2SMdbJErjguf4wuYM8ZG6vjSXVS7syW+KNNzQjRJ+meG57Q6KDmdd3EH6gx3B+BXwDzjwExd3wsStmK0uD09+SRbQCReMD868C6cSzs4pBMOZVkRJCkmYekQguPXjwtzzCqxn1ij9IVbmxNjOso+s/V1bvgs3EksJY5VdmHJEA1kDLjl9EMimPqx0EmZgXCqPDuOruyXmaJqECT64MHgMgpfDaucWOyFMmIeoRL7fgPCHohHS8zcGLnX2CHOx7VJ57Jl5U5GE8QPyS7IbFGEX1vtVRoRxK90JSMLcNLgkYYxMkp1LmKmNwaxbwkWEe9c6NxwQrmdSazeMrpjN2gnzlQFGgnwiCrVlVeMunFiys3MJL7rjhbDXd/KAizjKYYVzmVUdnktcqM8VQ9gV423l9MJ41cscLws2hXBdyfaQ4SWkvjSnML+QB1z1YMG9zVmEiV76miQgBrgz/n8gzPn5uu0M7NFTgpAuQ8Ic45LE4S066a/t8G+ZOlkWwnQ8O78phJmmPcIsK0523CAWCMlyfZt7MYOz9pbLlTNKdMQ7h2L/XW4aTgP3Pb6WIMyoA/bOMkAbIcwdFkHAggtTmQu9U+zSINe1CzN3TXeOKFeQiwi7UjwwXsKxbwIvB9gHsfyrEMZ7I6ieL3V8x8B74kVBkgTZV9xk3noOCROcw4n3BlJJgZgXDjt7IEjCVY4vvoww/jJLBYNY8TRvC7tBdJUPgqHiwUuS7RHGSVnHMQmDm7QG6ykD4BKLh2Wl2IWzLbGsEWGXIpyeVuXVQPYI8zFwc2vb9HyCChwPvX2eTOVVapdwkS6UT4uFZrrRGRcIk48vi4/8k+iMC79vNpMwYGskIIcPUISdFF+6/ATANlrADiSvIeFFoFGXIuy4V3svwtp2KcJ0NKUIM2UZuDRkPcKLwk1dTBKWIO90WOO4dZXPw7SXGgj5cBh5hoGRJ4RKWLYAQZ4wEbG4Z5tJBUI8pZ8bC2+fQwRHxeznEJOEJeCg7sIBu/LwwnpGji/G0wRu99Y58g2EkJ7a7ARWNetj7et+90axXAABitQ5xCRhCZIwVhXnhI5wJu0RdvSeD5cB8noJDBA24jMdnVuVcDXKkXIOYdxV18cL2t7pJ0G+P4DbaoR5z4F3k0/7i3ABK0xado56bj3Zv3uE888MRoQJ+fTeYA8xSZgBDAvXF4sIc8WKVWXP5R0IRAt+QUbc2vd7nIsaEGLU3oaXQw+v8Ff+65ZJwgogEsjFGtOU41jhLlGOiKgT/lmLN+PRcb4u4Dh4PQaMmxAnyuUZ98KckrI/szBJ2ADwstxRyXyA7wtR4DcFTpi30VkP7GzIvJUxSdhCYAksI8yXy3qbHf8DyYNL06qQAIcAAAAASUVORK5CYII=";
 
     function byId(id) { return document.getElementById(id); }
 
@@ -197,15 +212,39 @@
       return parts[parts.length - 1] || "-";
     }
 
+    function normalizeStatus(value) {
+      var status = String(value || "").toLowerCase();
+      if (/(complete|completed|success|done|finished)/.test(status)) return "done";
+      if (/(fail|error|abort|crash|stopped|terminated|exit)/.test(status)) return "failed";
+      if (/(permission|approval|approve)/.test(status)) return "waiting";
+      if (/(ask|question|input|waiting|blocked|paused)/.test(status)) return "waiting";
+      if (/(working|running|thinking|busy)/.test(status)) return "working";
+      return "done";
+    }
+
+    function statusLabel(status) {
+      var labels = {
+        working: "Working",
+        done: "Done",
+        failed: "Failed",
+        waiting: "Waiting",
+        idle: "Done"
+      };
+      return labels[status] || "Idle";
+    }
+
+    function statusKey(session) { return session.agent + ":" + session.id; }
+
     function sessionItem(session) {
       var item = element("button", "item");
+      var state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
       if (session.unread) item.classList.add("unread");
       var badge = element("div", "badge " + session.agent);
       var logo = document.createElement("img");
       logo.alt = session.agent;
       logo.loading = "lazy";
       logo.src = session.agent === "rpi"
-        ? "logos/rpi.svg"
+        ? RPI_LOGO
         : "logos/codex.svg";
       badge.appendChild(logo);
       var main = element("div", "main");
@@ -215,6 +254,7 @@
         main.appendChild(element("div", "preview", preview));
       }
       var meta = element("div", "meta");
+      meta.appendChild(element("span", "state " + state, statusLabel(state)));
       meta.appendChild(element("span", "project", projectName(session.cwd)));
       meta.appendChild(element("span", "tag", session.agent));
       if (session.unread) meta.appendChild(element("span", "unread-pill", "NEW"));
@@ -223,7 +263,7 @@
 
       var side = element("div", "side");
       side.appendChild(element("div", "time", ago(session.updatedAt || session.createdAt)));
-      side.appendChild(element("div", "dot"));
+      side.appendChild(element("div", "dot " + state));
 
       item.appendChild(badge);
       item.appendChild(main);
@@ -250,6 +290,37 @@
       sessions.forEach(function(session) { list.appendChild(sessionItem(session)); });
     }
 
+    function isPausedOrEndedStatus(value) {
+      var state = normalizeStatus(value);
+      return state === "done" || state === "failed" || state === "waiting";
+    }
+
+    function statusSession(payload) {
+      var event = payload && payload.payload ? payload.payload : payload;
+      var sessionId = event.sessionId || event.session_id || event.agentSessionId || event.id;
+      var terminalId = event.terminalId || event.terminal_id;
+      return function(session) {
+        if (sessionId && session.id === sessionId) return true;
+        return Boolean(session.terminalId && terminalId && session.terminalId === terminalId);
+      };
+    }
+
+    function applyAgentStatus(payload) {
+      var event = payload && payload.payload ? payload.payload : payload;
+      var mainAgent = event.mainAgent || {};
+      var status = mainAgent.outcome || mainAgent.state || event.status || event.state || event.type;
+      if (!status) return;
+      var state = normalizeStatus(status);
+      var session = currentSessions.find(statusSession(payload));
+      if (session) {
+        statuses.set(statusKey(session), state);
+        window.orca.plugin.request("sessions.setStatus", {
+          id: session.id, agent: session.agent, status: state
+        }).catch(console.error);
+      }
+      if (isPausedOrEndedStatus(state)) load({ silent: true });
+    }
+
     async function load(options) {
       if (loading) { refreshQueued = true; return; }
       loading = true;
@@ -266,6 +337,7 @@
         var result = await window.orca.plugin.request("sessions.list", {
           limit: shown, days: days, agent: agentFilter
         });
+        currentSessions = result;
         render(result);
         list.scrollTop = scrollTop;
         byId("more").disabled = result.length < shown;
@@ -364,8 +436,8 @@
       try {
         await window.orca.host.call("events.subscribe", { event: "agent.status.changed" });
         if (typeof window.orca.on === "function") {
-          window.orca.on("agent.status.changed", function() {
-            if (!document.hidden) load({ silent: true });
+          window.orca.on("agent.status.changed", function(payload) {
+            if (!document.hidden) applyAgentStatus(payload);
           });
         }
       } catch (error) {

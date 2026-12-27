@@ -7,6 +7,15 @@ function norm(p) {
   return p ? p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() : "";
 }
 
+function normalizeRuntimeStatus(value) {
+  const text = String(value || "").toLowerCase();
+  if (/(failure|failed|error|crash|abort)/.test(text)) return "failed";
+  if (/(success|completed|complete|done|finished)/.test(text)) return "done";
+  if (/(permission|approval|waiting|blocked|paused|asking|ask|question|input)/.test(text)) return "waiting";
+  if (/(working|running|thinking|busy|active)/.test(text)) return "working";
+  return "done";
+}
+
 function isMeaningfulUserText(text) {
   const value = text.trim();
   if (!value) return false;
@@ -110,15 +119,38 @@ export default function activate(orca) {
       session.cwd = resolveMovedCwd(session.cwd, workspaces);
     }
 
+    let runningAgents = [];
+    try {
+      const agentResult = await orca.host.call("agents.list");
+      runningAgents = agentResult?.agents || agentResult || [];
+    } catch (err) {
+      orca.log(`agents list for status failed: ${err.message}`);
+    }
+    const agentsBySessionId = new Map();
+    const agentsByTerminalId = new Map();
+    for (const runningAgent of runningAgents) {
+      if (runningAgent?.sessionId) agentsBySessionId.set(String(runningAgent.sessionId), runningAgent);
+      if (runningAgent?.terminalId) agentsByTerminalId.set(String(runningAgent.terminalId), runningAgent);
+    }
+
     await Promise.all(sessions.map(async function(session) {
       const readKey = "read:" + session.agent + ":" + session.id;
+      const termKey = "term:" + session.agent + ":" + session.id;
       try {
         const readAt = Number(await orca.storage.get(readKey)) || 0;
         const updatedAt = session.updatedAt || session.createdAt || 0;
         session.unread = updatedAt > readAt;
+        session.terminalId = await orca.storage.get(termKey) || null;
+        const override = await orca.storage.get("status:" + session.agent + ":" + session.id);
+        session.status = override || null;
       } catch (err) {
         session.unread = true;
       }
+      const runningAgent = agentsBySessionId.get(session.id) ||
+        (session.terminalId && agentsByTerminalId.get(session.terminalId));
+      const runtime = runningAgent?.mainAgent?.outcome || runningAgent?.mainAgent?.state ||
+        runningAgent?.state || runningAgent?.status;
+      session.status = normalizeRuntimeStatus(session.status || runtime);
     }));
 
 
@@ -143,6 +175,13 @@ export default function activate(orca) {
       return (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0);
     });
     return sessions.slice(0, limit);
+  });
+
+  orca.panels.handle("sessions.setStatus", async (input) => {
+    if (!input?.id || !input?.agent || !input?.status) throw new Error("id, agent and status required");
+    const status = normalizeRuntimeStatus(input.status);
+    await orca.storage.set("status:" + input.agent + ":" + input.id, status);
+    return { ok: true, status };
   });
 
   orca.panels.handle("sessions.markRead", async (input) => {
