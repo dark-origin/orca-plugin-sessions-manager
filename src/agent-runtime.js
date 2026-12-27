@@ -37,6 +37,75 @@ export function createAgentRuntime(orca) {
       normalizeRuntimeStatus(agent?.mainAgent?.outcome || agent?.mainAgent?.state || agent?.state || agent?.status);
   }
 
+  function normalizeTitle(value) {
+    return String(value || "")
+      .replace(/^(?:[\s⠀-⣿⏳⌛✻✳⚠❓❔])+/, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  function matchTitle(terminalTitle, sessionTitle) {
+    const terminal = normalizeTitle(terminalTitle);
+    const session = normalizeTitle(sessionTitle);
+    if (!terminal || !session) return null;
+    if (terminal === session) return "exact";
+    if (terminal.length >= 8 && session.startsWith(terminal)) return "terminal-title-prefix";
+    if (session.length >= 8 && terminal.startsWith(session)) return "session-title-prefix";
+    return null;
+  }
+
+  async function isCurrentSession(input) {
+    const context = await orca.host.call("workspace.readContext");
+    if (!context?.workspaceId || !context.terminals?.length) {
+      return { current: false, reason: "no-workspace" };
+    }
+    if (input?.workspaceId && context.workspaceId !== input.workspaceId) {
+      return { current: false, reason: "different-workspace" };
+    }
+    const { agents } = await listAllAgents([{ id: context.workspaceId }]);
+    const sessionAgents = agents.filter(agent =>
+      agent.sessionId === input?.id ||
+      (input?.terminalId && agent.terminalId === input.terminalId)
+    );
+    const knownTerminalMatches = input?.terminalId ?
+      context.terminals.filter(term => {
+        if (term.id !== input.terminalId) return false;
+        const attached = agents.find(agent =>
+          agent.terminalId === term.id && agent.sessionId
+        );
+        return !attached || attached.sessionId === input.id;
+      }) : [];
+    const titleMatches = context.terminals
+      .map(term => ({ term, level: matchTitle(term.title, input?.title) }))
+      .filter(item => {
+        if (!item.level) return false;
+        const attached = agents.find(agent =>
+          agent.terminalId === item.term.id && agent.sessionId
+        );
+        return !attached || attached.sessionId === input.id;
+      })
+      .map(item => item.term);
+    if (!sessionAgents.length && !knownTerminalMatches.length && !titleMatches.length) {
+      return { current: false, reason: "not-current-session" };
+    }
+    const terminalId = sessionAgents.find(agent => agent.terminalId)?.terminalId ||
+      knownTerminalMatches[0]?.id || titleMatches[0]?.id || input?.terminalId || null;
+    if (!terminalId || !context.terminals.some(term => term.id === terminalId)) {
+      return { current: false, reason: "terminal-not-visible" };
+    }
+    const layout = await readTerminalLayout(context.workspaceId, () => {});
+    const active = isActiveTerminalPane(layout, terminalId) ||
+      context.terminals.length === 1;
+    return {
+      current: active,
+      terminalId,
+      workspaceId: context.workspaceId,
+      agentMatches: sessionAgents.length,
+      titleMatches: titleMatches.length
+    };
+  }
+
   async function locateSession(input, report) {
     const inventory = await orca.host.call("workspace.list");
     const workspaces = inventory.workspaces;
@@ -63,6 +132,42 @@ export function createAgentRuntime(orca) {
     if (input.selectedTerminalId) {
       throw new Error("所选终端已失去会话关联，请重新选择。");
     }
+    const storedTerminalId = await orca.storage.get("term:" + input.agent + ":" + input.id);
+    const knownTerminalIds = [...new Set(
+      [input.terminalId, storedTerminalId].filter(Boolean).map(String)
+    )];
+    const terminalLists = await Promise.all(workspaces.map(workspace =>
+      orca.host.call("terminal.list", { workspaceId: workspace.id })
+    ));
+    const openTerminals = terminalLists.flatMap((list, index) =>
+      list.terminals.map(terminal => ({
+        ...terminal,
+        agent: input.agent,
+        workspaceId: workspaces[index].id,
+        workspace: workspaces[index]
+      }))
+    );
+    if (knownTerminalIds.length) {
+      const knownTerminals = [];
+      for (const terminal of openTerminals) {
+        if (!knownTerminalIds.includes(String(terminal.id))) continue;
+        const attached = agents.find(agent =>
+          agent.terminalId === terminal.id && agent.sessionId
+        );
+        if (attached && attached.sessionId !== input.id) continue;
+        knownTerminals.push(terminal);
+      }
+      report("按已知终端 ID 匹配", {
+        known: knownTerminalIds,
+        found: knownTerminals.map(terminal => ({
+          workspaceId: terminal.workspaceId,
+          terminalId: terminal.id,
+          title: terminal.title
+        })),
+        conflicting: knownTerminalIds.length - knownTerminals.length
+      });
+      if (knownTerminals.length === 1) return knownTerminals[0];
+    }
     if (terminals.size > 1) {
       report("同一会话匹配多个终端，等待选择");
       return {
@@ -77,6 +182,45 @@ export function createAgentRuntime(orca) {
     if (matches.length) return { running: true };
     if (inventory.truncated || !workspaces.length || incomplete) {
       throw new Error("工作区查询不完整，请稍后重试。");
+    }
+
+    const titleMatches = input.title ? openTerminals
+      .map(terminal => ({ terminal, level: matchTitle(terminal.title, input.title) }))
+      .filter(item => item.level)
+      .filter(item => {
+        const attached = agents.find(agent =>
+          agent.terminalId === item.terminal.id && agent.sessionId
+        );
+        return !attached || attached.sessionId === input.id;
+      }) : [];
+    if (titleMatches.length === 1) {
+      const terminal = titleMatches[0].terminal;
+      report("按终端标题匹配", {
+        terminalId: terminal.id,
+        title: terminal.title,
+        sessionTitle: input.title,
+        level: titleMatches[0].level
+      });
+      return terminal;
+    }
+    if (titleMatches.length > 1) {
+      report("标题匹配多个终端，等待选择", {
+        title: input.title,
+        candidates: titleMatches.map(item => ({
+          terminalId: item.terminal.id,
+          workspaceId: item.terminal.workspaceId,
+          title: item.terminal.title,
+          level: item.level
+        }))
+      });
+      return {
+        choices: titleMatches.map(({ terminal, level }) => ({
+          terminalId: terminal.id,
+          workspace: terminal.workspace?.name || terminal.workspaceId,
+          title: terminal.title || "",
+          state: level
+        }))
+      };
     }
 
     if (input.agent === "rpi") {
@@ -240,6 +384,7 @@ export function createAgentRuntime(orca) {
       report("agent.resume 返回", { started: result.started, terminalId: result.terminalId });
       await orca.storage.set(storageKey, result.terminalId);
       await focusSession({
+        agent: "codex",
         workspaceId,
         terminalId: result.terminalId,
         workspace: ws.workspaces.find(workspace => workspace.id === workspaceId)
@@ -341,6 +486,7 @@ export function createAgentRuntime(orca) {
   return {
     listAllAgents,
     resolveTerminalState,
+    isCurrentSession,
     openSession
   };
 }

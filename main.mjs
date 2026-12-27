@@ -72,6 +72,10 @@ function applyRuntimeStatus(sessions, runningAgents, agentRuntime) {
   for (const session of sessions) {
     const runningAgent = agentsBySessionId.get(session.id) ||
       (session.terminalId && agentsByTerminalId.get(session.terminalId));
+    if (runningAgent?.terminalId) session.terminalId = runningAgent.terminalId;
+    if (runningAgent?.workspaceId && !session.workspaceId) {
+      session.workspaceId = runningAgent.workspaceId;
+    }
     session.status = agentRuntime.resolveTerminalState(runningAgent) || session.status || "done";
   }
 }
@@ -153,6 +157,8 @@ export default function activate(orca) {
       }))
     };
   });
+
+  orca.panels.handle("sessions.current", input => agentRuntime.isCurrentSession(input));
 
   orca.panels.handle("sessions.setStatus", async input => {
     if (!input?.id || !input?.agent || !input?.status) {

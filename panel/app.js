@@ -8,6 +8,9 @@ let refreshTimer = null;
 let refreshInterval = 5;
 let changeRefreshTimer = null;
 let openingSession = null;
+let sessionClickTimer = null;
+let lastSessionClickAt = 0;
+const SESSION_CLICK_GUARD = 220;
 const statuses = new Map();
 let currentSessions = [];
 const itemNodes = new Map();
@@ -138,7 +141,20 @@ function sessionItem(session) {
   item.addEventListener("click", function(event) {
     event.preventDefault();
     event.stopPropagation();
-    openSession(session, item);
+    const clickedAt = Date.now();
+    if (clickedAt - lastSessionClickAt <= SESSION_CLICK_GUARD) {
+      lastSessionClickAt = 0;
+      clearTimeout(sessionClickTimer);
+      sessionClickTimer = null;
+      logSession("双击已屏蔽，未触发第二次跳转 " + session.id);
+      return;
+    }
+    lastSessionClickAt = clickedAt;
+    clearTimeout(sessionClickTimer);
+    sessionClickTimer = setTimeout(function() {
+      sessionClickTimer = null;
+      openSession(session, item);
+    }, SESSION_CLICK_GUARD);
   });
   item.addEventListener("contextmenu", function(event) {
     event.preventDefault();
@@ -437,13 +453,33 @@ async function openSession(session, item) {
   }
   item.classList.add("active");
   try {
-    report("单击 → sessions.focus " + JSON.stringify({
+    report("单击 → 检查当前终端 " + JSON.stringify({
       agent: session.agent,
       sessionId: session.id,
       listedTerminalId: session.terminalId || null,
       listedStatus: session.status
     }));
-    const input = { id: session.id, agent: session.agent, traceId };
+    const input = {
+      id: session.id,
+      agent: session.agent,
+      title: session.title || "",
+      terminalId: session.terminalId || null,
+      workspaceId: session.workspaceId || null,
+      traceId
+    };
+    let alreadyCurrent = false;
+    try {
+      const current = await window.orca.plugin.request("sessions.current", input);
+      report("当前终端判断 " + JSON.stringify(current));
+      alreadyCurrent = current.current === true;
+    } catch (error) {
+      report("当前终端判断失败，继续跳转：" + (error.message || error), true);
+    }
+    if (alreadyCurrent) {
+      report("目标已是当前 session，跳过跳转");
+      return;
+    }
+    report("目标不是当前 session → sessions.focus");
     let result = await window.orca.plugin.request("sessions.focus", input);
     report("sessions.focus 返回 " + JSON.stringify(result));
     if (result.alreadyFocused) report("目标已是当前终端，未重复聚焦");
