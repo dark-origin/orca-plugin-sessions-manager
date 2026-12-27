@@ -5,7 +5,7 @@
   "name": "RPI Sessions",
   "version": "0.1.0",
   "description": "Browse and resume rpi and codex agent sessions from the sidebar.",
-  "engines": { "orca": ">=1.4.259" },
+  "engines": { "orca": ">=1.4.300" },
   "main": "main.mjs",
   "contributes": {
     "panels": [
