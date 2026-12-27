@@ -1,0 +1,37 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "rpi-sessions",
+  "name": "RPI Sessions",
+  "version": "0.1.0",
+  "description": "Browse and resume rpi and codex agent sessions from the sidebar.",
+  "engines": { "orca": ">=1.4.259" },
+  "main": "main.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "rpi-sessions",
+        "title": "RPI Sessions",
+        "icon": "bot",
+        "entry": "panel/index.html",
+        "ui": "html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "rpi-sessions.refresh",
+        "title": "Refresh RPI Sessions"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "agent:launch" },
+    { "kind": "history:read" },
+    { "kind": "terminal:send" },
+    { "kind": "terminal:read" }
+  ]
+}
