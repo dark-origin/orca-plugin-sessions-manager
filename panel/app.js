@@ -7,6 +7,10 @@ let refreshQueued = false;
 let refreshTimer = null;
 let refreshInterval = 5;
 let changeRefreshTimer = null;
+let catalogRefreshTimer = null;
+let catalogIntervalTimer = null;
+let terminalOutputLoading = false;
+let terminalOutputQueued = false;
 let openingSession = null;
 let sessionClickTimer = null;
 let sessionClickToken = 0;
@@ -293,6 +297,23 @@ function render(sessions) {
   });
 }
 
+function updateSessionItem(session) {
+  const node = itemNodes.get(statusKey(session));
+  if (!node) return;
+  const titleNode = node.querySelector(".title");
+  if (titleNode) titleNode.textContent = session.title || session.id.slice(0, 8);
+  updatePreview(node.querySelector(".preview.user"), "User", session.lastUserMessage || session.firstMessage);
+  updatePreview(node.querySelector(".preview.assistant"), "AI", session.lastMessage);
+  const projectNode = node.querySelector(".project");
+  if (projectNode && session.cwd) projectNode.textContent = projectName(session.cwd);
+  const countNode = Array.from(node.querySelectorAll(".meta span")).find(function(span) {
+    return /msgs$/.test(span.textContent || "");
+  });
+  if (countNode && session.messageCount) countNode.textContent = session.messageCount + " msgs";
+  const timeNode = node.querySelector(".time");
+  if (timeNode) timeNode.textContent = ago(session.updatedAt || session.createdAt);
+}
+
 function updateSessionStatus(session, state) {
   session.status = state;
   statuses.set(statusKey(session), state);
@@ -329,8 +350,11 @@ function applyAgentStatus(payload) {
   if (!status) return;
   const state = normalizeStatus(status);
   const session = currentSessions.find(statusSession(payload));
-  if (!session) return;
-  if (event.sessionId || event.terminalId) scheduleChangeRefresh();
+  if (!session) {
+    scheduleCatalogRefresh();
+    return;
+  }
+  scheduleOutputRefresh();
   if (statuses.get(statusKey(session)) === state) return;
   if (event.terminalId) session.terminalId = event.terminalId;
   updateSessionStatus(session, state);
@@ -339,7 +363,10 @@ function applyAgentStatus(payload) {
     agent: session.agent,
     status: state
   }).catch(console.error);
-  if (isPausedOrEndedStatus(state)) scheduleChangeRefresh(800);
+  if (isPausedOrEndedStatus(state)) {
+    scheduleOutputRefresh(800);
+    scheduleCatalogRefresh(1000);
+  }
 }
 
 async function refreshRuntime() {
@@ -369,53 +396,135 @@ async function refreshCatalog() {
     const result = await window.orca.plugin.request("sessions.catalog", {
       limit: shown,
       days,
-      agent: agentFilter
+      agent: agentFilter,
+      status: statusFilter
     });
     if (!result.available) return;
-    const catalog = new Map(result.sessions.map(function(item) {
-      return [String(item.sessionId), item];
+    const previous = new Map(currentSessions.map(function(session) {
+      return [statusKey(session), session];
     }));
-    currentSessions.forEach(function(session) {
-      const item = catalog.get(session.id);
-      if (!item) return;
-      if (item.title && (!session.title || session.title === session.firstMessage)) {
-        session.title = item.title;
-        const titleNode = itemNodes.get(statusKey(session))?.querySelector(".title");
-        if (titleNode) titleNode.textContent = session.title;
-      }
-      if (item.updatedAt) session.updatedAt = item.updatedAt;
-      if (item.messageCount != null) session.messageCount = item.messageCount;
-      if (item.cwd) session.cwd = item.cwd;
-      if (item.lastUserMessage) session.lastUserMessage = item.lastUserMessage;
-      if (item.lastMessage) session.lastMessage = item.lastMessage;
-      if (item.workspaceId) session.workspaceId = item.workspaceId;
+    const nextSessions = [];
+    const nextNodes = [];
+    const nextKeys = new Set();
+
+    result.sessions.forEach(function(item) {
+      const id = String(item.id || item.sessionId || "");
+      if (!id) return;
+      const agent = item.agent || "codex";
+      const key = agent + ":" + id;
+      const session = previous.get(key) || {
+        id,
+        agent,
+        unread: false,
+        terminalId: null
+      };
+      nextKeys.add(key);
+      session.title = item.title || session.title || item.firstMessage || id.slice(0, 8);
+      session.firstMessage = item.firstMessage || session.firstMessage || "";
+      session.lastUserMessage = item.lastUserMessage || session.lastUserMessage || "";
+      session.lastMessage = item.lastMessage || session.lastMessage || "";
+      session.updatedAt = item.updatedAt || session.updatedAt || session.createdAt || 0;
+      session.createdAt = item.createdAt || session.createdAt || 0;
+      session.messageCount = item.messageCount != null ? item.messageCount : session.messageCount || 0;
+      session.cwd = session.cwd || item.cwd || "";
+      session.workspaceId = session.workspaceId || item.workspaceId || null;
       session.running = Boolean(item.running);
-
-      const node = itemNodes.get(statusKey(session));
-      const itemElement = itemNodes.get(statusKey(session));
-      updatePreview(itemElement?.querySelector(".preview.user"), "User", session.lastUserMessage || session.firstMessage);
-      updatePreview(itemElement?.querySelector(".preview.assistant"), "AI", session.lastMessage);
-
-      const projectNode = node && node.querySelector(".project");
-      if (projectNode && session.cwd) projectNode.textContent = projectName(session.cwd);
-      const countNode = node && Array.from(node.querySelectorAll(".meta span")).find(function(span) {
-        return /msgs$/.test(span.textContent || "");
-      });
-      if (countNode && session.messageCount) countNode.textContent = session.messageCount + " msgs";
-      const timeNode = node && node.querySelector(".time");
-      if (timeNode) timeNode.textContent = ago(session.updatedAt || session.createdAt);
+      session.status = statuses.get(key) || normalizeStatus(session.status || item.status || "done");
+      statuses.set(key, session.status);
+      nextSessions.push(session);
+      nextNodes.push(previous.has(key) ? itemNodes.get(key) || sessionItem(session) : sessionItem(session));
     });
+
+    for (const [key] of previous) {
+      if (!nextKeys.has(key)) statuses.delete(key);
+    }
+    currentSessions = nextSessions;
+    itemNodes.clear();
+    nextNodes.forEach(function(node, index) {
+      node.dataset.key = statusKey(nextSessions[index]);
+    });
+    const list = byId("list");
+    if (!nextNodes.length) {
+      list.replaceChildren(emptyState("No sessions in this range"));
+    } else {
+      list.replaceChildren(...nextNodes);
+    }
+    byId("count").textContent = nextSessions.length ? " " + nextSessions.length : "";
+    nextSessions.forEach(updateSessionItem);
   } catch (error) {
     console.warn("catalog refresh failed:", error);
   }
 }
 
-function scheduleChangeRefresh(delay) {
-  if (changeRefreshTimer) clearTimeout(changeRefreshTimer);
+async function refreshTerminalOutputs() {
+  if (terminalOutputLoading) {
+    terminalOutputQueued = true;
+    return;
+  }
+  terminalOutputLoading = true;
+  try {
+    const now = Date.now();
+    const terminals = currentSessions
+      .filter(session => session.terminalId && (
+        ["working", "waiting"].includes(normalizeStatus(statuses.get(statusKey(session)) || session.status)) ||
+        now - Number(session.updatedAt || 0) < 10000
+      ))
+      .slice(0, 40)
+      .map(session => ({
+        id: session.id,
+        agent: session.agent,
+        terminalId: session.terminalId,
+        maxLines: 80
+      }));
+    if (!terminals.length) return;
+    const result = await window.orca.plugin.request("sessions.output", { terminals });
+    result.outputs.forEach(function(output) {
+      const session = currentSessions.find(item => item.id === output.id && item.terminalId === output.terminalId);
+      if (!session || !output.ok) return;
+      if (output.signature === session.outputSignature) return;
+      session.outputSignature = output.signature;
+      if (output.content && output.content !== session.lastMessage) {
+        session.lastMessage = output.content;
+        session.updatedAt = result.at;
+        updateSessionItem(session);
+      }
+    });
+  } catch (error) {
+    console.warn("terminal output refresh failed:", error);
+  } finally {
+    terminalOutputLoading = false;
+    if (terminalOutputQueued) {
+      terminalOutputQueued = false;
+      setTimeout(function() { refreshTerminalOutputs(); }, 100);
+    }
+  }
+}
+
+window.orca.plugin.on("sessions.changed", function() {
+  scheduleOutputRefresh();
+  scheduleCatalogRefresh();
+});
+
+window.orca.plugin.on("sessions.refreshed", function() {
+  scheduleOutputRefresh();
+  scheduleCatalogRefresh();
+});
+
+function scheduleOutputRefresh(delay) {
+  if (changeRefreshTimer) return;
   changeRefreshTimer = setTimeout(function() {
     changeRefreshTimer = null;
-    refreshCatalog();
+    refreshRuntime();
+    refreshTerminalOutputs();
   }, delay || 180);
+}
+
+function scheduleCatalogRefresh(delay) {
+  if (catalogRefreshTimer) return;
+  catalogRefreshTimer = setTimeout(function() {
+    catalogRefreshTimer = null;
+    refreshCatalog();
+  }, delay || 30000);
 }
 
 async function load(options) {
@@ -564,6 +673,7 @@ async function openSession(session, item) {
       return;
     }
     if (!result.ok) return;
+    if (result.terminalId) session.terminalId = result.terminalId;
     await window.orca.plugin.request("sessions.markRead", {
       id: session.id,
       agent: session.agent
@@ -625,17 +735,26 @@ document.addEventListener("visibilitychange", function() {
   if (!document.hidden) {
     refreshRuntime();
     refreshCatalog();
+    refreshTerminalOutputs();
   }
 });
 
 function setRefreshInterval(seconds) {
   refreshInterval = seconds;
   byId("refreshInterval").value = String(seconds);
-  byId("refreshInterval").title = "Refresh session data every " + seconds + " seconds";
+  byId("refreshInterval").title = "Pull terminal output every " + seconds + " seconds; scan session files every 30 seconds";
   if (refreshTimer) clearInterval(refreshTimer);
+  if (catalogRefreshTimer) clearInterval(catalogRefreshTimer);
+  if (catalogIntervalTimer) clearInterval(catalogIntervalTimer);
   refreshTimer = setInterval(function() {
-    if (!document.hidden) refreshCatalog();
+    if (!document.hidden) {
+      refreshRuntime();
+      refreshTerminalOutputs();
+    }
   }, seconds * 1000);
+  catalogIntervalTimer = setInterval(function() {
+    if (!document.hidden) refreshCatalog();
+  }, Math.max(30, seconds * 6) * 1000);
 }
 
 byId("refreshInterval").addEventListener("change", function(event) {

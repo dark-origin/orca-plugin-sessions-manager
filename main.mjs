@@ -2,6 +2,7 @@ import { createAgentRuntime } from "./src/agent-runtime.js";
 import { scanCodexSessions, scanRpiSessions } from "./src/session-catalog.js";
 import { normalizeRuntimeStatus } from "./src/status.js";
 import { resolveMovedCwd } from "./src/workspace-paths.js";
+import { watchSessionFiles } from "./src/session-watcher.js";
 
 function parseListQuery(input) {
   const limit = Math.max(1, Number(input?.limit) || 10);
@@ -80,9 +81,52 @@ function applyRuntimeStatus(sessions, runningAgents, agentRuntime) {
   }
 }
 
+function cleanTerminalLine(value) {
+  return String(value || "")
+    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[?0-9;]*[A-Za-z]/g, "")
+    .replace(/\x1b\][0-9];[^\x07]*(?:\x07|\x1b\\)?/g, "")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
+    .replace(/^(?:[\s⠀-⣿⏳⌛✻✳⚠❓❔•·▌❯›>])+/, "")
+    .trim();
+}
+
+function isTerminalChrome(value) {
+  const text = String(value || "").trim();
+  return !text || /^(?:Tip:|To continue:|Use .+ to)/i.test(text);
+}
+
+function summarizeTerminalOutput(lines) {
+  const original = [];
+  const normalized = [];
+  (lines || []).forEach(line => {
+    const value = cleanTerminalLine(line);
+    if (isTerminalChrome(value)) return;
+    original.push(line);
+    normalized.push(value);
+  });
+  let userBoundary = -1;
+  normalized.forEach((value, index) => {
+    if (/^(?:❯|›|>|▌)\s/.test(String(original[index] || ""))) userBoundary = index;
+  });
+  return normalized.slice(Math.max(userBoundary + 1, normalized.length - 8)).join(" / ");
+}
+
+function terminalSignature(value) {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
 export default function activate(orca) {
   orca.log("RPI Sessions plugin activated");
   const agentRuntime = createAgentRuntime(orca);
+  watchSessionFiles(payload => {
+    orca.panels.post("sessions.changed", payload);
+  }, 30000);
 
   orca.panels.handle("sessions.list", async input => {
     const query = parseListQuery(input);
@@ -132,6 +176,24 @@ export default function activate(orca) {
     const query = parseListQuery(input);
     let sessions = await scanSessions(query.agent, query.scanLimit, query.cutoff);
     await mergeOrcaHistory(orca, sessions);
+    let runningAgents = [];
+    try {
+      const workspaces = (await orca.host.call("workspace.list"))?.workspaces || [];
+      runningAgents = (await agentRuntime.listAllAgents(workspaces)).agents;
+      for (const session of sessions) {
+        session.cwd = resolveMovedCwd(session.cwd, workspaces);
+      }
+    } catch (error) {
+      orca.log("catalog runtime status failed: " + error.message);
+    }
+    await Promise.all(sessions.map(async session => {
+      try {
+        await readStoredSessionState(orca, session);
+      } catch {
+        session.unread = true;
+      }
+    }));
+    applyRuntimeStatus(sessions, runningAgents, agentRuntime);
     return {
       available: true,
       truncated: false,
@@ -155,6 +217,36 @@ export default function activate(orca) {
         state: agentRuntime.resolveTerminalState(agent),
         title: agent.title || null
       }))
+    };
+  });
+
+  orca.panels.handle("sessions.output", async input => {
+    const terminals = Array.isArray(input?.terminals) ? input.terminals.slice(0, 40) : [];
+    const outputs = await Promise.allSettled(terminals.map(async terminal => {
+      if (!terminal?.terminalId) throw new Error("terminalId required");
+      const result = await orca.host.call("terminal.read", {
+        terminalId: terminal.terminalId,
+        maxLines: Math.min(Math.max(Number(terminal.maxLines) || 80, 10), 200)
+      });
+      const content = summarizeTerminalOutput(result?.lines);
+      return {
+        id: terminal.id || null,
+        agent: terminal.agent || null,
+        terminalId: terminal.terminalId,
+        ok: true,
+        content,
+        signature: terminalSignature(content)
+      };
+    }));
+    return {
+      at: Date.now(),
+      outputs: outputs.map((result, index) => result.status === "fulfilled" ? result.value : {
+        id: terminals[index]?.id || null,
+        agent: terminals[index]?.agent || null,
+        terminalId: terminals[index]?.terminalId || null,
+        ok: false,
+        error: result.reason?.message || "terminal read failed"
+      })
     };
   });
 
@@ -189,5 +281,9 @@ export default function activate(orca) {
 
   orca.events.on("agent.status.changed", payload => {
     orca.panels.post("sessions.runtime", payload);
+  });
+
+  orca.events.on("workspace.changed", payload => {
+    orca.panels.post("sessions.changed", payload);
   });
 }
