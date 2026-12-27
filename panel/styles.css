@@ -243,6 +243,41 @@ body {
   background: color-mix(in srgb, #22c55e 6%, transparent);
   color: color-mix(in srgb, var(--fg) 88%, transparent);
 }
+.hover-preview > :first-child { margin-top: 0; }
+.hover-preview > :last-child { margin-bottom: 0; }
+.hover-preview p { margin: 2px 0 6px; }
+.hover-preview h1, .hover-preview h2, .hover-preview h3,
+.hover-preview h4, .hover-preview h5, .hover-preview h6 {
+  margin: 6px 0 3px; font-size: 12px; font-weight: 700; color: var(--fg); line-height: 1.4;
+}
+.hover-preview ul, .hover-preview ol { margin: 2px 0 6px; padding-left: 18px; }
+.hover-preview li { margin: 1px 0; }
+.hover-preview ul ul, .hover-preview ol ul,
+.hover-preview ul ol, .hover-preview ol ol { margin: 1px 0; }
+.hover-preview blockquote {
+  margin: 4px 0 6px; padding: 3px 8px; border-left: 2px solid var(--line);
+  color: var(--muted); background: rgba(128, 128, 128, .08); border-radius: 3px;
+}
+.hover-preview code {
+  font: 10.5px/1.5 Consolas, "Cascadia Mono", monospace;
+  padding: 1px 4px; border-radius: 3px; background: rgba(128, 128, 128, .18); color: var(--fg);
+}
+.hover-preview pre {
+  margin: 4px 0 6px; padding: 7px 9px; border-radius: 6px; overflow: auto;
+  background: rgba(0, 0, 0, .35); border: 1px solid var(--line); max-height: 220px;
+}
+.hover-preview pre code { padding: 0; background: transparent; font-size: 10.5px; white-space: pre; }
+.hover-preview a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.hover-preview img { max-width: 100%; border-radius: 6px; display: block; margin: 4px 0; }
+.hover-preview hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+.hover-preview strong { color: var(--fg); font-weight: 700; }
+.hover-preview table {
+  margin: 4px 0 6px; border-collapse: collapse; font-size: 10.5px; max-width: 100%;
+}
+.hover-preview th, .hover-preview td {
+  padding: 2px 7px; border: 1px solid var(--line); text-align: left;
+}
+.hover-preview th { background: var(--soft); font-weight: 650; }
 
 dialog {
   margin: auto; width: min(320px, 90%); padding: 16px;

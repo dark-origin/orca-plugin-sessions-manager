@@ -208,13 +208,13 @@ function showSessionHover(session) {
   if (session.lastUserMessage) {
     messages.appendChild(element("div", "hover-caption user", "用户"));
     const user = element("div", "hover-preview user");
-    user.textContent = previewText(session.lastUserMessage);
+    user.innerHTML = SessionMarkdown.render(session.lastUserMessage);
     messages.appendChild(user);
   }
   if (session.lastMessage) {
     messages.appendChild(element("div", "hover-caption assistant", "模型"));
     const assistant = element("div", "hover-preview assistant");
-    assistant.textContent = previewText(session.lastMessage);
+    assistant.innerHTML = SessionMarkdown.render(session.lastMessage);
     messages.appendChild(assistant);
   }
   if (messages.childElementCount) card.appendChild(messages);
