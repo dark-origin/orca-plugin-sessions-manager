@@ -50,6 +50,7 @@ body {
 }
 #range.seg { grid-template-columns: repeat(6, 1fr); }
 #agent.seg { grid-template-columns: repeat(3, 1fr); }
+#status.seg { grid-template-columns: repeat(5, 1fr); }
 .chip {
   appearance: none; border: 0; background: transparent; color: var(--muted);
   height: 22px; border-radius: calc(var(--radius) - 2px); cursor: pointer;

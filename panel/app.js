@@ -1,6 +1,7 @@
 let shown = 10;
 let days = 1;
 let agentFilter = "all";
+let statusFilter = "all";
 let loading = false;
 let refreshQueued = false;
 let refreshTimer = null;
@@ -388,7 +389,8 @@ async function load(options) {
     const result = await window.orca.plugin.request("sessions.list", {
       limit: shown,
       days,
-      agent: agentFilter
+      agent: agentFilter,
+      status: statusFilter
     });
     statuses.clear();
     currentSessions = result;
@@ -541,6 +543,15 @@ byId("agent").addEventListener("click", function(event) {
   if (!chip) return;
   agentFilter = chip.dataset.agent;
   selectChip(byId("agent"), "agent", agentFilter);
+  shown = 10;
+  load();
+});
+
+byId("status").addEventListener("click", function(event) {
+  const chip = event.target.closest(".chip");
+  if (!chip) return;
+  statusFilter = chip.dataset.status;
+  selectChip(byId("status"), "status", statusFilter);
   shown = 10;
   load();
 });

@@ -6,11 +6,14 @@ import { resolveMovedCwd } from "./src/workspace-paths.js";
 function parseListQuery(input) {
   const limit = Math.max(1, Number(input?.limit) || 10);
   const days = Number(input?.days) > 0 ? Number(input.days) : null;
+  const status = input?.status || "all";
   return {
     limit,
     days,
     cutoff: days ? Date.now() - days * 86400000 : 0,
-    agent: input?.agent || "all"
+    agent: input?.agent || "all",
+    status,
+    scanLimit: status === "all" ? limit : Math.min(limit * 4, 1000)
   };
 }
 
@@ -25,6 +28,10 @@ async function scanSessions(agent, limit, cutoff) {
   if (agent !== "codex") sessions.push(...await scanRpiSessions(limit, cutoff));
   if (agent !== "rpi") sessions.push(...await scanCodexSessions(limit, cutoff));
   return sessions;
+}
+
+function matchesStatus(session, status) {
+  return status === "all" || session.status === status;
 }
 
 async function mergeOrcaHistory(orca, sessions) {
@@ -77,7 +84,7 @@ export default function activate(orca) {
     const query = parseListQuery(input);
     let sessions = [];
     try {
-      sessions = await scanSessions(query.agent, query.limit, query.cutoff);
+      sessions = await scanSessions(query.agent, query.scanLimit, query.cutoff);
       orca.log("scan sessions: rpi=" +
         sessions.filter(session => session.agent === "rpi").length +
         " codex=" + sessions.filter(session => session.agent === "codex").length
@@ -112,17 +119,21 @@ export default function activate(orca) {
     }));
     applyRuntimeStatus(sessions, runningAgents, agentRuntime);
 
-    return sortByUpdated(sessions).slice(0, query.limit);
+    return sortByUpdated(sessions)
+      .filter(session => matchesStatus(session, query.status))
+      .slice(0, query.limit);
   });
 
   orca.panels.handle("sessions.catalog", async input => {
     const query = parseListQuery(input);
-    const sessions = await scanSessions(query.agent, query.limit, query.cutoff);
+    let sessions = await scanSessions(query.agent, query.scanLimit, query.cutoff);
     await mergeOrcaHistory(orca, sessions);
     return {
       available: true,
       truncated: false,
-      sessions: sortByUpdated(sessions).slice(0, query.limit)
+      sessions: sortByUpdated(sessions)
+        .filter(session => matchesStatus(session, query.status))
+        .slice(0, query.limit)
     };
   });
 
