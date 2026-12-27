@@ -311,28 +311,35 @@ export function createAgentRuntime(orca) {
           report("工作区切换后目标已是当前终端，无需重复聚焦");
           return { ok: true, terminalId, existing: true, alreadyFocused: true };
         }
-        report("跳过 terminal.focus", {
-          terminalId,
-          state: terminalState,
-          reason: "workspace.open may already activate a Windows Codex TUI; repeated focus can exit it"
-        });
-        return { ok: true, terminalId, existing: true, focusDeferred: true, state: terminalState };
+        if (layout) {
+          report("工作区切换后目标未激活，聚焦目标终端");
+        } else {
+          report("跳过 terminal.focus", {
+            terminalId,
+            state: terminalState,
+            reason: "workspace.open may already activate a Windows Codex TUI; visual layout unavailable"
+          });
+          return { ok: true, terminalId, existing: true, focusDeferred: true, state: terminalState };
+        }
       }
     } else {
       report("已在工作区「" + workspaceName + "」，无需切换");
     }
     if (target.agent === "codex" && (terminalState === "working" || terminalState === "waiting")) {
       const layout = await readTerminalLayout(workspaceId, report);
-      if (layout && isActiveTerminalPane(layout, terminalId)) {
+      if (!layout) {
+        report("跳过 terminal.focus", {
+          terminalId,
+          state: terminalState,
+          reason: "visual layout unavailable; Windows Codex TUI focus reporting can exit the active session"
+        });
+        return { ok: true, terminalId, existing: true, focusDeferred: true, state: terminalState };
+      }
+      if (isActiveTerminalPane(layout, terminalId)) {
         report("目标已是当前终端，无需聚焦");
         return { ok: true, terminalId, existing: true, alreadyFocused: true };
       }
-      report("跳过 terminal.focus", {
-        terminalId,
-        state: terminalState,
-        reason: "visual layout unavailable; Windows Codex TUI focus reporting can exit the active session"
-      });
-      return { ok: true, terminalId, existing: true, focusDeferred: true, state: terminalState };
+      report("布局确认目标未激活，聚焦目标终端", { terminalId, state: terminalState });
     }
     const preFocusLayout = await readTerminalLayout(workspaceId, report);
     if (isActiveTerminalPane(preFocusLayout, terminalId) || isOnlyVisibleTarget(context)) {
