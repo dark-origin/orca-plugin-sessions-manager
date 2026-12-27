@@ -42,6 +42,8 @@ function createSessionCursor() {
     lastUser: null,
     messageCount: 0,
     lastTs: null,
+    lastUserTs: null,
+    lastAssistantTs: null,
     sessionName: null
   };
 }
@@ -98,7 +100,14 @@ function resetRpiCursor(cursor) {
   cursor.lastUser = null;
   cursor.messageCount = 0;
   cursor.lastTs = null;
+  cursor.lastUserTs = null;
+  cursor.lastAssistantTs = null;
   cursor.sessionName = null;
+}
+
+function eventTimestamp(value) {
+  const time = typeof value === "number" ? value : Date.parse(value);
+  return Number.isFinite(time) && time > 0 ? time : null;
 }
 
 function processRpiLine(cursor, line) {
@@ -122,9 +131,11 @@ function processRpiLine(cursor, line) {
   }
   if (event.message.role === "user" && content.length > 2 && isMeaningfulUserText(content)) {
     cursor.lastUser = content.slice(0, 300);
+    cursor.lastUserTs = eventTimestamp(event.timestamp);
   }
   if (event.message.role === "assistant" && content.length > 0) {
     cursor.lastMessage = content.slice(0, 300);
+    cursor.lastAssistantTs = eventTimestamp(event.timestamp);
   }
   if (event.timestamp) cursor.lastTs = event.timestamp;
 }
@@ -148,7 +159,9 @@ function rpiSessionFromCursor(cursor, stat) {
     source: "rpi",
     firstMessage: cursor.firstUser,
     lastMessage: cursor.lastMessage,
-    lastUserMessage: cursor.lastUser
+    lastUserMessage: cursor.lastUser,
+    lastUserAt: cursor.lastUserTs,
+    lastAssistantAt: cursor.lastAssistantTs
   };
 }
 
@@ -160,6 +173,8 @@ function resetCodexCursor(cursor) {
   cursor.lastUser = null;
   cursor.messageCount = 0;
   cursor.lastTs = null;
+  cursor.lastUserTs = null;
+  cursor.lastAssistantTs = null;
 }
 
 function processCodexLine(cursor, line) {
@@ -187,9 +202,11 @@ function processCodexLine(cursor, line) {
   }
   if (item.role === "user" && text.length > 2 && isMeaningfulUserText(text)) {
     cursor.lastUser = text.slice(0, 300);
+    cursor.lastUserTs = eventTimestamp(event.timestamp);
   }
   if (item.role === "assistant" && text.length > 0) {
     cursor.lastMessage = text.slice(0, 300);
+    cursor.lastAssistantTs = eventTimestamp(event.timestamp);
   }
   if (event.timestamp) cursor.lastTs = new Date(event.timestamp).getTime();
 }
@@ -211,7 +228,9 @@ function codexSessionFromCursor(cursor, stat) {
     source: "codex",
     firstMessage: cursor.firstUser,
     lastMessage: cursor.lastMessage,
-    lastUserMessage: cursor.lastUser
+    lastUserMessage: cursor.lastUser,
+    lastUserAt: cursor.lastUserTs,
+    lastAssistantAt: cursor.lastAssistantTs
   };
 }
 

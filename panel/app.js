@@ -39,6 +39,28 @@ function ago(timestamp) {
   return new Date(timestamp).toLocaleDateString();
 }
 
+function duration(ms) {
+  const diff = Math.max(0, ms);
+  const seconds = Math.floor(diff / 1000);
+  if (seconds < 60) return seconds + "s";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + "m " + (seconds % 60) + "s";
+  return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
+}
+
+function executionTime(session) {
+  const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
+  if (state === "working") {
+    const startedAt = Number(session.lastUserAt);
+    if (!startedAt) return "";
+    return "running " + duration(Date.now() - startedAt);
+  }
+  const start = Number(session.lastUserAt);
+  const end = Number(session.lastAssistantAt);
+  if (!start || !end) return "";
+  return "done " + duration(end - start);
+}
+
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -107,25 +129,23 @@ function previewText(value) {
   return String(value || "").replace(/\s+/g, " ").trim();
 }
 
-function appendPreview(parent, kind, label, value, skipValue) {
+function appendPreview(parent, kind, value, skipValue) {
   const text = previewText(value);
   if (!text || text === previewText(skipValue)) return;
   const node = element("div", "preview " + kind);
-  node.appendChild(element("span", "preview-label", label));
   node.appendChild(document.createTextNode(text));
   parent.appendChild(node);
 }
 
-function updatePreview(node, label, value) {
+function updatePreview(node, value) {
   if (!node) return;
   const text = previewText(value);
   if (!text) return;
-  node.replaceChildren(element("span", "preview-label", label), document.createTextNode(text));
+  node.replaceChildren(document.createTextNode(text));
 }
 
 function sessionItem(session) {
   const item = element("button", "item");
-  const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
   if (session.unread) item.classList.add("unread");
 
   const badge = element("div", "badge " + session.agent);
@@ -136,21 +156,24 @@ function sessionItem(session) {
   badge.appendChild(logo);
 
   const main = element("div", "main");
-  main.appendChild(element("div", "title", session.title || session.id.slice(0, 8)));
-  appendPreview(main, "user", "User", session.lastUserMessage || session.firstMessage, session.title);
-  appendPreview(main, "assistant", "AI", session.lastMessage);
+  const heading = element("div", "heading");
+  const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
+  heading.appendChild(element("span", "state " + state, statusLabel(state)));
+  heading.appendChild(element("div", "title", session.title || session.id.slice(0, 8)));
+  main.appendChild(heading);
+  appendPreview(main, "user", session.lastUserMessage || session.firstMessage, session.title);
+  appendPreview(main, "assistant", session.lastMessage);
 
   const meta = element("div", "meta");
-  meta.appendChild(element("span", "state " + state, statusLabel(state)));
   meta.appendChild(element("span", "project", projectName(session.cwd)));
-  meta.appendChild(element("span", "tag", session.agent));
   if (session.unread) meta.appendChild(element("span", "unread-pill", "NEW"));
   if (session.messageCount) meta.appendChild(element("span", null, session.messageCount + " msgs"));
+  const execution = executionTime(session);
+  if (execution) meta.appendChild(element("span", "execution", execution));
   main.appendChild(meta);
 
   const side = element("div", "side");
   side.appendChild(element("div", "time", ago(session.updatedAt || session.createdAt)));
-  side.appendChild(element("div", "dot " + state));
 
   item.appendChild(badge);
   item.appendChild(main);
@@ -281,18 +304,18 @@ function updateSessionItem(session) {
   node.classList.toggle("unread", Boolean(session.unread));
   const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
   const stateNode = node.querySelector(".state");
-  const dotNode = node.querySelector(".dot");
   if (stateNode) {
     stateNode.className = "state " + state;
     stateNode.textContent = statusLabel(state);
   }
-  if (dotNode) dotNode.className = "dot " + state;
   const titleNode = node.querySelector(".title");
   if (titleNode) titleNode.textContent = session.title || session.id.slice(0, 8);
-  updatePreview(node.querySelector(".preview.user"), "User", session.lastUserMessage || session.firstMessage);
-  updatePreview(node.querySelector(".preview.assistant"), "AI", session.lastMessage);
+  updatePreview(node.querySelector(".preview.user"), session.lastUserMessage || session.firstMessage);
+  updatePreview(node.querySelector(".preview.assistant"), session.lastMessage);
   const projectNode = node.querySelector(".project");
   if (projectNode && session.cwd) projectNode.textContent = projectName(session.cwd);
+  const executionNode = node.querySelector(".execution");
+  if (executionNode) executionNode.textContent = executionTime(session);
   const countNode = Array.from(node.querySelectorAll(".meta span")).find(function(span) {
     return String(span.textContent || "").endsWith("msgs");
   });
@@ -308,18 +331,26 @@ function updateSessionItem(session) {
   }
 }
 
+function refreshExecutionTimes() {
+  currentSessions.forEach(function(session) {
+    const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
+    if (state !== "working") return;
+    const node = itemNodes.get(statusKey(session));
+    const executionNode = node?.querySelector(".execution");
+    if (executionNode) executionNode.textContent = executionTime(session);
+  });
+}
+
 function updateSessionStatus(session, state) {
   session.status = state;
   statuses.set(statusKey(session), state);
   const item = itemNodes.get(statusKey(session));
   if (!item) return;
   const stateNode = item.querySelector(".state");
-  const dotNode = item.querySelector(".dot");
   if (stateNode) {
     stateNode.className = "state " + state;
     stateNode.textContent = statusLabel(state);
   }
-  if (dotNode) dotNode.className = "dot " + state;
 }
 
 function isPausedOrEndedStatus(value) {
@@ -450,6 +481,8 @@ async function refreshCatalog() {
       session.title = item.title || session.title || item.firstMessage || id.slice(0, 8);
       session.firstMessage = item.firstMessage || session.firstMessage || "";
       session.lastUserMessage = item.lastUserMessage || session.lastUserMessage || "";
+      session.lastUserAt = item.lastUserAt || session.lastUserAt || null;
+      session.lastAssistantAt = item.lastAssistantAt || session.lastAssistantAt || null;
       const itemUpdatedAt = item.updatedAt || item.createdAt || 0;
       if (!session.outputAt || itemUpdatedAt >= session.outputAt) {
         session.lastMessage = item.lastMessage || session.lastMessage || "";
@@ -826,6 +859,10 @@ function setRefreshInterval(seconds) {
 byId("refreshInterval").addEventListener("change", function(event) {
   setRefreshInterval(Number(event.target.value) || 5);
 });
+
+executionTimer = setInterval(function() {
+  if (!document.hidden) refreshExecutionTimes();
+}, 1000);
 
 window.orca.plugin.on("sessions.runtime", function(payload) {
   if (!document.hidden) applyAgentStatus(payload);

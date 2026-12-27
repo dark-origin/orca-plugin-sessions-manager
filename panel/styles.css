@@ -87,23 +87,28 @@ body {
   font-size: 9px; font-weight: 700; flex-shrink: 0;
 }
 .main { min-width: 0; flex: 1; }
+.heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .title {
+  min-width: 0;
   font-size: 13px; font-weight: 650; color: var(--fg); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;
 }
 .preview {
-  margin-top: 4px; font-size: 12px; line-height: 1.42; color: var(--muted);
+  margin-top: 4px; padding: 3px 8px; border-left: 2px solid transparent; border-radius: 4px;
+  font-size: 12px; line-height: 1.42; color: var(--muted);
   word-break: break-word; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
-.preview.user { -webkit-line-clamp: 2; }
+.preview.user {
+  -webkit-line-clamp: 2;
+  border-left-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
 .preview.assistant {
   -webkit-line-clamp: 2;
+  border-left-color: color-mix(in srgb, #22c55e 60%, transparent);
+  background: color-mix(in srgb, #22c55e 6%, transparent);
   color: color-mix(in srgb, var(--fg) 84%, transparent);
-}
-.preview-label {
-  margin-right: 4px; font-size: 10px; font-weight: 750;
-  text-transform: uppercase; letter-spacing: .03em;
 }
 
 .meta {
@@ -111,32 +116,27 @@ body {
   color: var(--muted); font-size: 11px; min-width: 0;
 }
 .project { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tag {
-  padding: 1px 5px; border-radius: 5px; background: var(--soft); color: var(--muted); flex-shrink: 0;
-}
+.execution { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.execution::before { content: "◷ "; opacity: .8; }
 .side { flex-shrink: 0; text-align: right; display: flex; flex-direction: column; justify-content: space-between; }
 .time { color: var(--muted); font-size: 11px; white-space: nowrap; }
-.dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .state {
-  padding: 1px 6px; border-radius: 999px; font-size: 10px;
-  font-weight: 750; background: var(--soft); color: var(--muted); white-space: nowrap;
+  padding: 1px 6px; border-radius: 999px; font-size: 9px; line-height: 1.5;
+  font-weight: 750; background: var(--soft); color: var(--muted);
+  white-space: nowrap; flex-shrink: 0;
 }
-.state.working, .dot.working {
+.state.working {
   background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent);
 }
-.dot.working { background: var(--accent); }
-.state.done, .dot.done {
+.state.done {
   background: color-mix(in srgb, #22c55e 18%, transparent); color: #22c55e;
 }
-.dot.done { background: #22c55e; }
-.state.failed, .dot.failed {
+.state.failed {
   background: color-mix(in srgb, #ef4444 18%, transparent); color: #ef4444;
 }
-.dot.failed { background: #ef4444; }
-.state.waiting, .dot.waiting {
+.state.waiting {
   background: color-mix(in srgb, #f59e0b 18%, transparent); color: #f59e0b;
 }
-.dot.waiting { background: #f59e0b; }
 
 .empty, .status {
   height: 100%; display: grid; place-content: center; justify-items: center;
