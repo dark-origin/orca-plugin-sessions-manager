@@ -9,8 +9,8 @@ let refreshInterval = 5;
 let changeRefreshTimer = null;
 let openingSession = null;
 let sessionClickTimer = null;
-let lastSessionClickAt = 0;
-const SESSION_CLICK_GUARD = 220;
+let sessionClickToken = 0;
+const SESSION_CLICK_GUARD = 500;
 const statuses = new Map();
 let currentSessions = [];
 const itemNodes = new Map();
@@ -65,6 +65,17 @@ function statusKey(session) {
 
 function sessionName(session) {
   return session.title || session.id.slice(0, 8);
+}
+
+function currentSessionInput(session, traceId) {
+  return {
+    id: session.id,
+    agent: session.agent,
+    title: session.title || "",
+    terminalId: session.terminalId || null,
+    workspaceId: session.workspaceId || null,
+    traceId
+  };
 }
 
 function sessionInfo(session) {
@@ -141,20 +152,39 @@ function sessionItem(session) {
   item.addEventListener("click", function(event) {
     event.preventDefault();
     event.stopPropagation();
-    const clickedAt = Date.now();
-    if (clickedAt - lastSessionClickAt <= SESSION_CLICK_GUARD) {
-      lastSessionClickAt = 0;
+    if (openingSession) {
       clearTimeout(sessionClickTimer);
       sessionClickTimer = null;
-      logSession("双击已屏蔽，未触发第二次跳转 " + session.id);
       return;
     }
-    lastSessionClickAt = clickedAt;
+    const clickToken = ++sessionClickToken;
+    const input = currentSessionInput(session);
     clearTimeout(sessionClickTimer);
-    sessionClickTimer = setTimeout(function() {
-      sessionClickTimer = null;
-      openSession(session, item);
-    }, SESSION_CLICK_GUARD);
+    logSession("第 " + event.detail + " 次单击 → 判断当前 session " + session.id);
+    (async function() {
+      try {
+        const current = await window.orca.plugin.request("sessions.current", input);
+        if (sessionClickToken !== clickToken) return;
+        if (current.current === true) {
+          logSession("目标已是当前 session，屏蔽本次点击 " + session.id);
+          return;
+        }
+        logSession("目标不是当前 session，合并为一次单击 " + session.id);
+        sessionClickTimer = setTimeout(function() {
+          if (sessionClickToken !== clickToken) return;
+          sessionClickToken = 0;
+          openSession(session, item);
+        }, SESSION_CLICK_GUARD);
+      } catch (error) {
+        if (sessionClickToken !== clickToken) return;
+        logSession("当前 session 判断失败，稍后重试跳转判断：" + (error.message || error), true);
+        sessionClickTimer = setTimeout(function() {
+          if (sessionClickToken !== clickToken) return;
+          sessionClickToken = 0;
+          openSession(session, item);
+        }, SESSION_CLICK_GUARD);
+      }
+    })();
   });
   item.addEventListener("contextmenu", function(event) {
     event.preventDefault();
@@ -459,14 +489,7 @@ async function openSession(session, item) {
       listedTerminalId: session.terminalId || null,
       listedStatus: session.status
     }));
-    const input = {
-      id: session.id,
-      agent: session.agent,
-      title: session.title || "",
-      terminalId: session.terminalId || null,
-      workspaceId: session.workspaceId || null,
-      traceId
-    };
+    const input = currentSessionInput(session, traceId);
     let alreadyCurrent = false;
     try {
       const current = await window.orca.plugin.request("sessions.current", input);
