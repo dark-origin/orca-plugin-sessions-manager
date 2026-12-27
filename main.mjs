@@ -55,21 +55,28 @@ export default function activate(orca) {
   orca.log("RPI Sessions plugin activated");
 
   orca.panels.handle("sessions.list", async (input) => {
-    const limit = input?.limit ?? 200;
+    const limit = Math.max(1, Number(input?.limit) || 10);
+    const days = Number(input?.days) > 0 ? Number(input.days) : null;
+    const cutoff = days ? Date.now() - days * 86400000 : 0;
+    const agent = input?.agent || "all";
     const sessions = [];
-    try {
-      const rpiSessions = await scanRpiSessions(limit);
-      sessions.push(...rpiSessions);
-      orca.log(`scan rpi: sessions=${rpiSessions.length}`);
-    } catch (err) {
-      orca.log(`rpi scan error: ${err.message}`);
+    if (agent !== "codex") {
+      try {
+        const rpiSessions = await scanRpiSessions(limit, cutoff);
+        sessions.push(...rpiSessions);
+        orca.log(`scan rpi: sessions=${rpiSessions.length}`);
+      } catch (err) {
+        orca.log(`rpi scan error: ${err.message}`);
+      }
     }
-    try {
-      const codexSessions = await scanCodexSessions(limit);
-      sessions.push(...codexSessions);
-      orca.log(`scan codex: sessions=${codexSessions.length}`);
-    } catch (err) {
-      orca.log(`codex scan error: ${err.message}`);
+    if (agent !== "rpi") {
+      try {
+        const codexSessions = await scanCodexSessions(limit, cutoff);
+        sessions.push(...codexSessions);
+        orca.log(`scan codex: sessions=${codexSessions.length}`);
+      } catch (err) {
+        orca.log(`codex scan error: ${err.message}`);
+      }
     }
 
     let workspaces = [];
@@ -82,6 +89,17 @@ export default function activate(orca) {
     for (const session of sessions) {
       session.cwd = resolveMovedCwd(session.cwd, workspaces);
     }
+
+    await Promise.all(sessions.map(async function(session) {
+      const readKey = "read:" + session.agent + ":" + session.id;
+      try {
+        const readAt = Number(await orca.storage.get(readKey)) || 0;
+        const updatedAt = session.updatedAt || session.createdAt || 0;
+        session.unread = updatedAt > readAt;
+      } catch (err) {
+        session.unread = true;
+      }
+    }));
 
 
 
@@ -105,6 +123,12 @@ export default function activate(orca) {
       return (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0);
     });
     return sessions.slice(0, limit);
+  });
+
+  orca.panels.handle("sessions.markRead", async (input) => {
+    if (!input?.id || !input?.agent) throw new Error("id and agent required");
+    await orca.storage.set("read:" + input.agent + ":" + input.id, String(Date.now()));
+    return { ok: true };
   });
 
   orca.panels.handle("sessions.resume", async (input) => {
@@ -240,7 +264,7 @@ export default function activate(orca) {
     return "Refreshed";
   });
 
-  async function scanRpiSessions(limit) {
+  async function scanRpiSessions(limit, cutoff) {
     const sessionsDir = path.join(os.homedir(), ".rpi", "sessions");
     if (!fs.existsSync(sessionsDir)) return [];
     const latest = new Map();
@@ -269,6 +293,7 @@ export default function activate(orca) {
     let scanned = 0;
     for (const candidate of candidates) {
       if (latest.size >= limit || scanned >= maxScan) break;
+      if (cutoff && candidate.stat.mtimeMs < cutoff) break;
       scanned++;
       const filePath = candidate.filePath;
       const stat = candidate.stat;
@@ -302,7 +327,8 @@ export default function activate(orca) {
         }
 
         if (!header || header.kind !== "header") continue;
-        lastTs = lastTs || header.createdAt || stat.mtimeMs;
+        lastTs = Number(lastTs) || Number(header.createdAt) || stat.mtimeMs;
+        if (cutoff && lastTs < cutoff) continue;
         latest.set(header.id, {
           id: header.id,
           agent: "rpi",
@@ -324,7 +350,7 @@ export default function activate(orca) {
     });
   }
 
-  async function scanCodexSessions(limit) {
+  async function scanCodexSessions(limit, cutoff) {
     const sessionsDir = path.join(os.homedir(), ".codex", "sessions");
     if (!fs.existsSync(sessionsDir)) return [];
     const latest = new Map();
@@ -355,6 +381,7 @@ export default function activate(orca) {
     let scanned = 0;
     for (const candidate of candidates) {
       if (latest.size >= limit || scanned >= maxScan) break;
+      if (cutoff && candidate.stat.mtimeMs < cutoff) break;
       scanned++;
 
       try {
@@ -410,7 +437,7 @@ export default function activate(orca) {
           cwd: currentCwd || payload.cwd || null,
           workspaceId: null,
           createdAt: payload.timestamp ? new Date(payload.timestamp).getTime() : stat.mtimeMs,
-          updatedAt: lastTs || stat.mtimeMs,
+          updatedAt: Number(lastTs) || stat.mtimeMs,
           messageCount: msgCount,
           running: false,
           source: "codex",

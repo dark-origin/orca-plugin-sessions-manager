@@ -2,238 +2,378 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>RPI Sessions</title>
+  <title>Sessions</title>
   <style>
+    :root {
+      --bg: var(--orca-background, #1e1e2e);
+      --fg: var(--orca-foreground, #cdd6f4);
+      --muted: var(--orca-muted-foreground, #8b8fa3);
+      --soft: var(--orca-muted, rgba(128, 128, 128, .14));
+      --line: var(--orca-border, rgba(128, 128, 128, .22));
+      --card: var(--orca-card, transparent);
+      --accent: var(--orca-primary, #89b4fa);
+      --radius: var(--orca-radius, 8px);
+    }
+
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
     body {
-      font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
-      font-size: 13px;
-      background: #1e1e2e;
-      color: #cdd6f4;
-      height: 100vh;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
+      height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+      background: var(--bg); color: var(--fg);
+      font: 13px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
     }
 
-    html.light body { background: #eff1f5; color: #4c4f69; }
+    .bar { flex-shrink: 0; padding: 10px 12px 0; }
 
-    .hdr {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 8px 12px; border-bottom: 1px solid #313244; flex-shrink: 0;
-    }
-    html.light .hdr { border-color: #bcc0cc; }
-    .hdr-t { font-size: 12px; font-weight: 600; }
-    .hdr-t .n { font-weight: 400; color: #7f849c; margin-left: 4px; font-size: 11px; }
-    .rf {
-      background: none; border: none; color: #7f849c; cursor: pointer;
-      font-size: 14px; padding: 2px 6px; border-radius: 4px; line-height: 1;
-    }
-    .rf:hover { color: inherit; background: rgba(128,128,128,0.15); }
+    .top { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+    .top h1 { flex: 1; font-size: 12px; font-weight: 650; letter-spacing: .02em; }
+    .count { color: var(--muted); font-weight: 400; margin-left: 4px; }
 
-    .fb {
-      display: flex; gap: 4px; padding: 5px 12px;
-      border-bottom: 1px solid #313244; flex-shrink: 0;
+    .btn {
+      border: 1px solid var(--line); color: var(--muted); background: transparent;
+      height: 22px; min-width: 22px; border-radius: 999px; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: color .15s, border-color .15s, background .15s, opacity .15s;
     }
-    html.light .fb { border-color: #bcc0cc; }
-    .fc {
-      font-size: 11px; padding: 2px 9px; border-radius: 10px;
-      border: 1px solid #45475a; background: transparent; color: #7f849c;
-      cursor: pointer; transition: all .15s;
+    .btn:hover:not(:disabled) { color: var(--fg); background: var(--soft); }
+    .btn:disabled { opacity: .45; cursor: default; }
+    #live { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+    #live.off { background: var(--muted); opacity: .5; }
+    #auto {
+      appearance: none; border: 1px solid var(--line); background: transparent; color: var(--muted);
+      height: 20px; padding: 0 7px; border-radius: 999px; cursor: pointer;
+      font-size: 10px; font-weight: 600; transition: all .15s;
     }
-    html.light .fc { border-color: #9ca0b0; color: #6c6f85; }
-    .fc.on { background: #89b4fa; color: #1e1e2e; border-color: #89b4fa; }
-    html.light .fc.on { background: #7287fd; color: #fff; border-color: #7287fd; }
-    .fc:hover:not(.on) { border-color: currentColor; }
+    #auto:hover { color: var(--fg); background: var(--soft); }
+    #auto.on { background: var(--accent); border-color: var(--accent); color: var(--orca-primary-foreground, #111); }
 
-    .ls { flex: 1; overflow-y: auto; padding: 2px 0; }
+    .filters { display: flex; flex-direction: column; gap: 7px; margin-bottom: 9px; }
+    .row { display: flex; align-items: center; gap: 6px; }
+    .label { width: 26px; color: var(--muted); font-size: 10px; }
+    .seg {
+      flex: 1; display: grid; gap: 2px; padding: 2px; border: 1px solid var(--line);
+      border-radius: var(--radius); background: var(--soft);
+    }
+    #range.seg { grid-template-columns: repeat(6, 1fr); }
+    #agent.seg { grid-template-columns: repeat(3, 1fr); }
+    .chip {
+      appearance: none; border: 0; background: transparent; color: var(--muted);
+      height: 22px; border-radius: calc(var(--radius) - 2px); cursor: pointer;
+      font-size: 10px; white-space: nowrap; transition: all .15s;
+    }
+    .chip:hover { color: var(--fg); }
+    .chip.on { background: var(--accent); color: var(--orca-primary-foreground, #111); font-weight: 600; }
 
-    .it {
-      display: flex; align-items: flex-start; gap: 8px;
-      padding: 8px 12px; cursor: pointer; border-left: 2px solid transparent;
+    .list { flex: 1; overflow: auto; padding: 2px 8px 8px; scroll-behavior: auto; }
+    .item {
+      position: relative; width: 100%; text-align: left; appearance: none; border: 1px solid transparent;
+      background: var(--card); color: inherit; border-radius: var(--radius);
+      padding: 11px 12px; margin-bottom: 6px; cursor: pointer; display: flex; gap: 10px;
       transition: background .12s, border-color .12s;
     }
-    .it:hover { background: rgba(128,128,128,0.1); border-left-color: #89b4fa; }
-    html.light .it:hover { background: rgba(0,0,0,0.05); border-left-color: #7287fd; }
-    .it.act { border-left-color: #89b4fa; background: rgba(137,180,250,0.08); }
-
-    .av {
-      width: 26px; height: 26px; border-radius: 5px; flex-shrink: 0;
-      display: flex; align-items: center; justify-content: center;
-      font-size: 11px; font-weight: 700; color: #fff; margin-top: 1px;
+    .item:hover { background: var(--soft); border-color: var(--line); }
+    .item.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+    .item.unread { border-color: color-mix(in srgb, var(--accent) 70%, transparent); }
+    .item.unread::before {
+      content: ""; position: absolute; left: 0; top: 10px; bottom: 10px;
+      width: 3px; border-radius: 999px; background: #ef4444;
     }
-    .av-r { background: #585b70; }
-    .av-c { background: #45475a; }
-    html.light .av-r { background: #9ca0b0; }
-    html.light .av-c { background: #8c8fa1; }
-
-    .bd { flex: 1; min-width: 0; }
-
-    .tt {
-      font-size: 12px; font-weight: 500; line-height: 1.4;
-      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-      overflow: hidden; word-break: break-all; margin-bottom: 2px;
+    .badge {
+      width: 30px; height: 30px; flex-shrink: 0; display: grid; place-items: center;
+      border-radius: 9px; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255,255,255,.12);
     }
+    .badge img { width: 18px; height: 18px; display: block; }
+    .badge.rpi { background: #c51a4a; }
+    .badge.codex { background: #10a37f; }
+    .item.unread .title { font-weight: 700; }
+    .unread-pill {
+      padding: 1px 5px; border-radius: 999px; background: #ef4444; color: white;
+      font-size: 9px; font-weight: 700; flex-shrink: 0;
+    }
+    .main { min-width: 0; flex: 1; }
+    .title {
+      font-size: 13px; font-weight: 650; color: var(--fg); white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    .preview {
+      margin-top: 4px; font-size: 12px; line-height: 1.42; color: var(--muted);
+      word-break: break-word; overflow-wrap: anywhere;
+      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .meta {
+      margin-top: 6px; display: flex; align-items: center; gap: 6px;
+      color: var(--muted); font-size: 11px; min-width: 0;
+    }
+    .project { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tag {
+      padding: 1px 5px; border-radius: 5px; background: var(--soft); color: var(--muted); flex-shrink: 0;
+    }
+    .side { flex-shrink: 0; text-align: right; display: flex; flex-direction: column; justify-content: space-between; }
+    .time { color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
-    .fm {
-      font-size: 11px; color: #7f849c; line-height: 1.4;
-      display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical;
-      overflow: hidden; word-break: break-all; margin-bottom: 3px;
+    .empty, .status {
+      height: 100%; display: grid; place-content: center; justify-items: center;
+      gap: 5px; color: var(--muted); font-size: 11px; text-align: center;
     }
-    html.light .fm { color: #8c8fa1; }
+    .empty strong { font-size: 20px; opacity: .45; }
+    #status { display: none; }
 
-    .sb {
-      display: flex; align-items: center; gap: 5px;
-      font-size: 10px; color: #6c7086;
+    .foot {
+      flex-shrink: 0; border-top: 1px solid var(--line); padding: 8px;
+      display: grid; place-items: center;
     }
-    html.light .sb { color: #8c8fa1; }
-    .sb .pj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90px; }
-    .sb .tg {
-      padding: 0 4px; border-radius: 3px; background: #313244;
-      font-size: 9px; flex-shrink: 0; color: #a6adc8;
-    }
-    html.light .sb .tg { background: #dce0e8; color: #6c6f85; }
-
-    .rt { font-size: 10px; color: #6c7086; flex-shrink: 0; white-space: nowrap; margin-top: 2px; }
-    html.light .rt { color: #8c8fa1; }
-    .dt { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; margin-top: 7px; }
-    .dt.run { background: #89b4fa; }
-    .dt.ok  { background: #a6e3a1; }
-    html.light .dt.run { background: #7287fd; }
-    html.light .dt.ok  { background: #40a02b; }
-
-    .ep {
-      display: flex; flex-direction: column; align-items: center;
-      justify-content: center; flex: 1; color: #6c7086; font-size: 12px; gap: 6px;
-    }
-    .ep .ic { font-size: 26px; opacity: .4; }
-    .sp {
-      display: flex; align-items: center; justify-content: center;
-      flex: 1; color: #6c7086; font-size: 11px;
-    }
+    .more { width: 100%; height: 25px; font-size: 11px; border-radius: var(--radius); }
   </style>
 </head>
 <body>
-  <div class="hdr">
-    <div class="hdr-t">Sessions<span class="n" id="cnt"></span></div>
-    <button class="rf" id="rfb" title="Refresh">&#10227;</button>
+  <div class="bar">
+    <div class="top">
+      <h1>Sessions<span class="count" id="count"></span></h1>
+      <div id="live" title="Agent status events"></div>
+      <button id="auto" type="button" title="Toggle 5 second refresh">5s</button>
+      <button class="btn" id="refresh" title="Refresh">&#10227;</button>
+    </div>
+    <div class="filters">
+      <div class="row">
+        <span class="label">Time</span>
+        <div class="seg" id="range">
+          <button class="chip on" data-days="1">24h</button>
+          <button class="chip" data-days="3">3d</button>
+          <button class="chip" data-days="10">10d</button>
+          <button class="chip" data-days="20">20d</button>
+          <button class="chip" data-days="30">30d</button>
+          <button class="chip" data-days="0">All</button>
+        </div>
+      </div>
+      <div class="row">
+        <span class="label">Agent</span>
+        <div class="seg" id="agent">
+          <button class="chip on" data-agent="all">All</button>
+          <button class="chip" data-agent="rpi">rpi</button>
+          <button class="chip" data-agent="codex">codex</button>
+        </div>
+      </div>
+    </div>
   </div>
-  <div class="fb">
-    <button class="fc on" data-f="all">All</button>
-    <button class="fc" data-f="rpi">rpi</button>
-    <button class="fc" data-f="codex">codex</button>
-  </div>
-  <div class="ls" id="lst"><div class="sp" id="sp">Loading&#8230;</div></div>
+
+  <div class="list" id="list"></div>
+
+  <div class="foot"><button class="btn more" id="more">Load 10 more</button></div>
+
   <script>
-    var list = [];
-    var flt = "all";
-    function $(id) { return document.getElementById(id); }
+    var shown = 10;
+    var days = 1;
+    var agentFilter = "all";
+    var loading = false;
+    var refreshQueued = false;
+    var refreshTimer = null;
+    var autoRefresh = false;
+
+    function byId(id) { return document.getElementById(id); }
 
     function ago(ts) {
       if (!ts) return "";
-      var d = Date.now() - ts;
-      var m = Math.floor(d / 6e4);
-      if (m < 1) return "now";
-      if (m < 60) return m + "m";
-      var h = Math.floor(m / 60);
-      if (h < 24) return h + "h";
-      var dd = Math.floor(h / 24);
-      return dd < 7 ? dd + "d" : new Date(ts).toLocaleDateString();
+      var diff = Math.max(0, Date.now() - ts);
+      var minute = Math.floor(diff / 60000);
+      if (minute < 1) return "now";
+      if (minute < 60) return minute + "m";
+      var hour = Math.floor(minute / 60);
+      if (hour < 24) return hour + "h";
+      var day = Math.floor(hour / 24);
+      if (day < 7) return day + "d";
+      return new Date(ts).toLocaleDateString();
     }
 
-    function el(tag, cls, txt) {
-      var e = document.createElement(tag);
-      if (cls) e.className = cls;
-      if (txt != null) e.textContent = txt;
-      return e;
+    function element(tag, className, text) {
+      var node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text != null) node.textContent = text;
+      return node;
     }
 
-    function proj(cwd) {
-      if (!cwd) return "-";
-      var p = cwd.replace(/\\/g, "/").split("/").filter(Boolean);
-      return p[p.length - 1] || cwd;
+    function projectName(cwd) {
+      var parts = String(cwd || "").replace(/\\/g, "/").split("/").filter(Boolean);
+      return parts[parts.length - 1] || "-";
     }
 
-    async function load() {
-      var sp = $("sp"), lst = $("lst");
-      sp.style.display = "flex";
-      lst.querySelectorAll(".it,.ep").forEach(function(x) { x.remove(); });
-      try {
-        list = await window.orca.plugin.request("sessions.list", { limit: 200 });
-        var f = flt === "all" ? list : list.filter(function(s) { return s.agent === flt; });
-        $("cnt").textContent = f.length ? "(" + f.length + ")" : "";
-        if (!f.length) { empty(); return; }
-        f.forEach(function(s) { lst.appendChild(item(s)); });
-      } catch (err) {
-        console.error("load:", err);
-        empty();
-      } finally {
-        sp.style.display = "none";
+    function sessionItem(session) {
+      var item = element("button", "item");
+      if (session.unread) item.classList.add("unread");
+      var badge = element("div", "badge " + session.agent);
+      var logo = document.createElement("img");
+      logo.alt = session.agent;
+      logo.loading = "lazy";
+      logo.src = session.agent === "rpi"
+        ? "logos/rpi.svg"
+        : "logos/codex.svg";
+      badge.appendChild(logo);
+      var main = element("div", "main");
+      main.appendChild(element("div", "title", session.title || session.id.slice(0, 8)));
+      var preview = session.lastMessage || session.firstMessage;
+      if (preview && preview !== session.title) {
+        main.appendChild(element("div", "preview", preview));
       }
+      var meta = element("div", "meta");
+      meta.appendChild(element("span", "project", projectName(session.cwd)));
+      meta.appendChild(element("span", "tag", session.agent));
+      if (session.unread) meta.appendChild(element("span", "unread-pill", "NEW"));
+      if (session.messageCount) meta.appendChild(element("span", null, session.messageCount + " msgs"));
+      main.appendChild(meta);
+
+      var side = element("div", "side");
+      side.appendChild(element("div", "time", ago(session.updatedAt || session.createdAt)));
+      side.appendChild(element("div", "dot"));
+
+      item.appendChild(badge);
+      item.appendChild(main);
+      item.appendChild(side);
+      item.addEventListener("click", function() { resumeSession(session, item); });
+      return item;
     }
 
-    function empty() {
-      var e = el("div", "ep");
-      e.innerHTML = '<div class="ic">&#129302;</div><div>No sessions</div>';
-      $("lst").appendChild(e);
+    function emptyState(title) {
+      var node = element("div", "empty");
+      node.appendChild(element("strong", null, "&#9737;".replace("&#9737;", "○")));
+      node.appendChild(element("div", null, title));
+      return node;
     }
 
-    function item(s) {
-      var it = el("div", "it");
-      var av = el("div", "av av-" + (s.agent === "rpi" ? "r" : "c"), s.agent === "rpi" ? "R" : "C");
-      var bd = el("div", "bd");
-
-      var tt = el("div", "tt", s.title || s.id.slice(0, 8));
-      bd.appendChild(tt);
-
-      if (s.firstMessage && s.firstMessage !== s.title) {
-        bd.appendChild(el("div", "fm", s.firstMessage));
+    function render(sessions) {
+      var list = byId("list");
+      list.replaceChildren();
+      byId("count").textContent = sessions.length ? " " + sessions.length : "";
+      if (!sessions.length) {
+        list.appendChild(emptyState("No sessions in this range"));
+        return;
       }
-
-      var sb = el("div", "sb");
-      sb.appendChild(el("span", "pj", proj(s.cwd)));
-      sb.appendChild(el("span", "tg", s.agent));
-      if (s.messageCount) sb.appendChild(el("span", "", s.messageCount + " msgs"));
-      bd.appendChild(sb);
-
-      var tm = el("span", "rt", ago(s.updatedAt || s.createdAt));
-      var dt = el("div", "dt " + (s.running ? "run" : "ok"));
-
-      it.appendChild(av);
-      it.appendChild(bd);
-      it.appendChild(tm);
-      it.appendChild(dt);
-
-      it.addEventListener("click", function() {
-        it.classList.add("act");
-        resume(s, it);
-      });
-      return it;
+      sessions.forEach(function(session) { list.appendChild(sessionItem(session)); });
     }
 
-    async function resume(s, el) {
+    async function load(options) {
+      if (loading) { refreshQueued = true; return; }
+      loading = true;
+      var silent = options && options.silent;
+      var list = byId("list");
+      var scrollTop = list.scrollTop;
+      var hadContent = Boolean(list.firstElementChild);
+      var status = element("div", "status", silent && hadContent ? "Refreshing…" : "Loading…");
+      if (!silent || !hadContent) {
+        list.replaceChildren(status);
+      }
+      byId("more").disabled = true;
       try {
-        await window.orca.plugin.request("sessions.resume", {
-          id: s.id, agent: s.agent, workspaceId: s.workspaceId, cwd: s.cwd
+        var result = await window.orca.plugin.request("sessions.list", {
+          limit: shown, days: days, agent: agentFilter
         });
-      } catch (err) {
-        console.error("resume:", err);
-        alert("Resume failed: " + (err.message || err));
+        render(result);
+        list.scrollTop = scrollTop;
+        byId("more").disabled = result.length < shown;
+        byId("more").textContent = "Load 10 more";
+      } catch (error) {
+        console.error(error);
+        list.replaceChildren(emptyState("Refresh failed"));
+        byId("more").disabled = false;
       } finally {
-        setTimeout(function() { el.classList.remove("act"); }, 1500);
+        loading = false;
+        if (refreshQueued) {
+          refreshQueued = false;
+          setTimeout(function() { load({ silent: true }); }, 20);
+        }
       }
     }
 
-    $("rfb").addEventListener("click", load);
-    document.querySelectorAll(".fc").forEach(function(c) {
-      c.addEventListener("click", function() {
-        document.querySelectorAll(".fc").forEach(function(x) { x.classList.remove("on"); });
-        c.classList.add("on");
-        flt = c.dataset.f || "all";
-        load();
+    async function resumeSession(session, item) {
+      item.classList.add("active");
+      try {
+        await window.orca.plugin.request("sessions.markRead", {
+          id: session.id, agent: session.agent
+        });
+        session.unread = false;
+        item.classList.remove("unread");
+        var pill = item.querySelector(".unread-pill");
+        if (pill) pill.remove();
+        await window.orca.plugin.request("sessions.resume", {
+          id: session.id, agent: session.agent,
+          workspaceId: session.workspaceId, cwd: session.cwd
+        });
+      } catch (error) {
+        console.error(error);
+        alert("Resume failed: " + (error.message || error));
+      } finally {
+        setTimeout(function() { item.classList.remove("active"); }, 1200);
+      }
+    }
+
+    function selectChip(container, attribute, value) {
+      var chips = container.querySelectorAll(".chip");
+      chips.forEach(function(chip) {
+        chip.classList.toggle("on", chip.dataset[attribute] === String(value));
       });
+    }
+
+    byId("range").addEventListener("click", function(event) {
+      var chip = event.target.closest(".chip");
+      if (!chip) return;
+      days = Number(chip.dataset.days) || 0;
+      selectChip(byId("range"), "days", days);
+      shown = 10;
+      load();
     });
+
+    byId("agent").addEventListener("click", function(event) {
+      var chip = event.target.closest(".chip");
+      if (!chip) return;
+      agentFilter = chip.dataset.agent;
+      selectChip(byId("agent"), "agent", agentFilter);
+      shown = 10;
+      load();
+    });
+
+    byId("refresh").addEventListener("click", function() { load(); });
+
+    byId("more").addEventListener("click", function() {
+      shown += 10;
+      load();
+    });
+
+    document.addEventListener("visibilitychange", function() {
+      if (!document.hidden) load({ silent: true });
+    });
+
+    function setAutoRefresh(enabled) {
+      autoRefresh = enabled;
+      byId("auto").classList.toggle("on", enabled);
+      byId("auto").title = enabled ? "Disable 5 second refresh" : "Enable 5 second refresh";
+      if (refreshTimer) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+      }
+      if (enabled) {
+        refreshTimer = setInterval(function() {
+          if (!document.hidden) load({ silent: true });
+        }, 5000);
+      }
+    }
+
+    byId("auto").addEventListener("click", function() {
+      setAutoRefresh(!autoRefresh);
+    });
+
+    (async function subscribeAgentEvents() {
+      try {
+        await window.orca.host.call("events.subscribe", { event: "agent.status.changed" });
+        if (typeof window.orca.on === "function") {
+          window.orca.on("agent.status.changed", function() {
+            if (!document.hidden) load({ silent: true });
+          });
+        }
+      } catch (error) {
+        byId("live").classList.add("off");
+        console.warn("agent status subscription unavailable:", error);
+      }
+    })();
+
     load();
   </script>
 </body>
