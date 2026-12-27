@@ -11,10 +11,13 @@ let catalogRefreshTimer = null;
 let catalogIntervalTimer = null;
 let terminalOutputLoading = false;
 let terminalOutputQueued = false;
+let runtimeLoading = false;
+let runtimeQueued = false;
+let catalogLoading = false;
+let catalogQueued = false;
+let catalogRefreshAfterLoad = false;
+let viewRevision = 0;
 let openingSession = null;
-let sessionClickTimer = null;
-let sessionClickToken = 0;
-const SESSION_CLICK_GUARD = 500;
 const statuses = new Map();
 let currentSessions = [];
 const itemNodes = new Map();
@@ -50,11 +53,11 @@ function projectName(cwd) {
 
 function normalizeStatus(value) {
   const status = String(value || "").toLowerCase();
+  if (/(fail|error|abort|crash|stopped|terminated|exit|exited|cancelled|canceled)/.test(status)) return "failed";
   if (/(complete|completed|success|done|finished)/.test(status)) return "done";
-  if (/(fail|error|abort|crash|stopped|terminated|exit)/.test(status)) return "failed";
   if (/(permission|approval|approve)/.test(status)) return "waiting";
   if (/(ask|question|input|waiting|blocked|paused)/.test(status)) return "waiting";
-  if (/(working|running|thinking|busy)/.test(status)) return "working";
+  if (/(working|running|thinking|busy|active)/.test(status)) return "working";
   return "done";
 }
 
@@ -157,38 +160,11 @@ function sessionItem(session) {
     event.preventDefault();
     event.stopPropagation();
     if (openingSession) {
-      clearTimeout(sessionClickTimer);
-      sessionClickTimer = null;
+      logSession("第 " + event.detail + " 次单击已屏蔽（操作进行中） " + session.id);
       return;
     }
-    const clickToken = ++sessionClickToken;
-    const input = currentSessionInput(session);
-    clearTimeout(sessionClickTimer);
     logSession("第 " + event.detail + " 次单击 → 判断当前 session " + session.id);
-    (async function() {
-      try {
-        const current = await window.orca.plugin.request("sessions.current", input);
-        if (sessionClickToken !== clickToken) return;
-        if (current.current === true) {
-          logSession("目标已是当前 session，屏蔽本次点击 " + session.id);
-          return;
-        }
-        logSession("目标不是当前 session，合并为一次单击 " + session.id);
-        sessionClickTimer = setTimeout(function() {
-          if (sessionClickToken !== clickToken) return;
-          sessionClickToken = 0;
-          openSession(session, item);
-        }, SESSION_CLICK_GUARD);
-      } catch (error) {
-        if (sessionClickToken !== clickToken) return;
-        logSession("当前 session 判断失败，稍后重试跳转判断：" + (error.message || error), true);
-        sessionClickTimer = setTimeout(function() {
-          if (sessionClickToken !== clickToken) return;
-          sessionClickToken = 0;
-          openSession(session, item);
-        }, SESSION_CLICK_GUARD);
-      }
-    })();
+    openSession(session, item);
   });
   item.addEventListener("contextmenu", function(event) {
     event.preventDefault();
@@ -293,13 +269,24 @@ function render(sessions) {
     return;
   }
   sessions.forEach(function(session) {
-    list.appendChild(sessionItem(session));
+    const node = sessionItem(session);
+    itemNodes.set(statusKey(session), node);
+    list.appendChild(node);
   });
 }
 
 function updateSessionItem(session) {
   const node = itemNodes.get(statusKey(session));
   if (!node) return;
+  node.classList.toggle("unread", Boolean(session.unread));
+  const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
+  const stateNode = node.querySelector(".state");
+  const dotNode = node.querySelector(".dot");
+  if (stateNode) {
+    stateNode.className = "state " + state;
+    stateNode.textContent = statusLabel(state);
+  }
+  if (dotNode) dotNode.className = "dot " + state;
   const titleNode = node.querySelector(".title");
   if (titleNode) titleNode.textContent = session.title || session.id.slice(0, 8);
   updatePreview(node.querySelector(".preview.user"), "User", session.lastUserMessage || session.firstMessage);
@@ -307,11 +294,18 @@ function updateSessionItem(session) {
   const projectNode = node.querySelector(".project");
   if (projectNode && session.cwd) projectNode.textContent = projectName(session.cwd);
   const countNode = Array.from(node.querySelectorAll(".meta span")).find(function(span) {
-    return /msgs$/.test(span.textContent || "");
+    return String(span.textContent || "").endsWith("msgs");
   });
   if (countNode && session.messageCount) countNode.textContent = session.messageCount + " msgs";
   const timeNode = node.querySelector(".time");
   if (timeNode) timeNode.textContent = ago(session.updatedAt || session.createdAt);
+  let pill = node.querySelector(".unread-pill");
+  if (session.unread && !pill) {
+    const meta = node.querySelector(".meta");
+    if (meta) meta.appendChild(element("span", "unread-pill", "NEW"));
+  } else if (!session.unread && pill) {
+    pill.remove();
+  }
 }
 
 function updateSessionStatus(session, state) {
@@ -354,24 +348,32 @@ function applyAgentStatus(payload) {
     scheduleCatalogRefresh();
     return;
   }
-  scheduleOutputRefresh();
-  if (statuses.get(statusKey(session)) === state) return;
   if (event.terminalId) session.terminalId = event.terminalId;
-  updateSessionStatus(session, state);
-  window.orca.plugin.request("sessions.setStatus", {
-    id: session.id,
-    agent: session.agent,
-    status: state
-  }).catch(console.error);
+  if (statuses.get(statusKey(session)) !== state) {
+    updateSessionStatus(session, state);
+    window.orca.plugin.request("sessions.setStatus", {
+      id: session.id,
+      agent: session.agent,
+      status: state
+    }).catch(console.error);
+  }
   if (isPausedOrEndedStatus(state)) {
     scheduleOutputRefresh(800);
     scheduleCatalogRefresh(1000);
+  } else {
+    scheduleOutputRefresh();
   }
 }
 
 async function refreshRuntime() {
+  if (runtimeLoading) {
+    runtimeQueued = true;
+    return;
+  }
+  runtimeLoading = true;
   try {
     const result = await window.orca.plugin.request("sessions.runtime");
+    if (!Array.isArray(result.agents)) throw new Error("Invalid runtime response");
     const bySession = new Map();
     const byTerminal = new Map();
     result.agents.forEach(function(agent) {
@@ -379,8 +381,11 @@ async function refreshRuntime() {
       if (agent.terminalId) byTerminal.set(String(agent.terminalId), agent);
     });
     currentSessions.forEach(function(session) {
+      const terminalRuntime = session.terminalId
+        ? byTerminal.get(String(session.terminalId))
+        : null;
       const runtime = bySession.get(session.id) ||
-        (session.terminalId && byTerminal.get(session.terminalId));
+        (runtimeMatchesSession(terminalRuntime, session) ? terminalRuntime : null);
       if (!runtime) return;
       if (runtime.terminalId) session.terminalId = runtime.terminalId;
       if (runtime.workspaceId && !session.workspaceId) session.workspaceId = runtime.workspaceId;
@@ -388,18 +393,41 @@ async function refreshRuntime() {
     });
   } catch (error) {
     console.warn("runtime refresh failed:", error);
+  } finally {
+    runtimeLoading = false;
+    if (runtimeQueued) {
+      runtimeQueued = false;
+      setTimeout(refreshRuntime, 100);
+    }
   }
 }
 
+function runtimeMatchesSession(agent, session) {
+  return Boolean(agent && (agent.sessionId === session.id ||
+    (!agent.sessionId && session.agent === "rpi")));
+}
+
 async function refreshCatalog() {
+  if (loading) {
+    catalogRefreshAfterLoad = true;
+    return;
+  }
+  if (catalogLoading) {
+    catalogQueued = true;
+    return;
+  }
+  const revision = viewRevision;
+  const query = {
+    limit: shown,
+    days,
+    agent: agentFilter,
+    status: statusFilter
+  };
+  catalogLoading = true;
   try {
-    const result = await window.orca.plugin.request("sessions.catalog", {
-      limit: shown,
-      days,
-      agent: agentFilter,
-      status: statusFilter
-    });
-    if (!result.available) return;
+    const result = await window.orca.plugin.request("sessions.catalog", query);
+    if (revision !== viewRevision) return;
+    if (!result.available || !Array.isArray(result.sessions)) return;
     const previous = new Map(currentSessions.map(function(session) {
       return [statusKey(session), session];
     }));
@@ -422,14 +450,19 @@ async function refreshCatalog() {
       session.title = item.title || session.title || item.firstMessage || id.slice(0, 8);
       session.firstMessage = item.firstMessage || session.firstMessage || "";
       session.lastUserMessage = item.lastUserMessage || session.lastUserMessage || "";
-      session.lastMessage = item.lastMessage || session.lastMessage || "";
-      session.updatedAt = item.updatedAt || session.updatedAt || session.createdAt || 0;
+      const itemUpdatedAt = item.updatedAt || item.createdAt || 0;
+      if (!session.outputAt || itemUpdatedAt >= session.outputAt) {
+        session.lastMessage = item.lastMessage || session.lastMessage || "";
+        session.outputAt = 0;
+      }
+      session.updatedAt = Math.max(itemUpdatedAt, session.updatedAt || 0, session.outputAt || 0);
       session.createdAt = item.createdAt || session.createdAt || 0;
       session.messageCount = item.messageCount != null ? item.messageCount : session.messageCount || 0;
-      session.cwd = session.cwd || item.cwd || "";
-      session.workspaceId = session.workspaceId || item.workspaceId || null;
-      session.running = Boolean(item.running);
-      session.status = statuses.get(key) || normalizeStatus(session.status || item.status || "done");
+      session.cwd = item.cwd || session.cwd || "";
+      session.workspaceId = item.workspaceId || session.workspaceId || null;
+      session.terminalId = item.terminalId || session.terminalId || null;
+      session.unread = item.unread == null ? Boolean(session.unread) : Boolean(item.unread);
+      session.status = normalizeStatus(item.status || statuses.get(key) || session.status || "done");
       statuses.set(key, session.status);
       nextSessions.push(session);
       nextNodes.push(previous.has(key) ? itemNodes.get(key) || sessionItem(session) : sessionItem(session));
@@ -441,7 +474,9 @@ async function refreshCatalog() {
     currentSessions = nextSessions;
     itemNodes.clear();
     nextNodes.forEach(function(node, index) {
-      node.dataset.key = statusKey(nextSessions[index]);
+      const key = statusKey(nextSessions[index]);
+      node.dataset.key = key;
+      itemNodes.set(key, node);
     });
     const list = byId("list");
     if (!nextNodes.length) {
@@ -453,6 +488,12 @@ async function refreshCatalog() {
     nextSessions.forEach(updateSessionItem);
   } catch (error) {
     console.warn("catalog refresh failed:", error);
+  } finally {
+    catalogLoading = false;
+    if (catalogQueued) {
+      catalogQueued = false;
+      if (revision === viewRevision) setTimeout(refreshCatalog, 100);
+    }
   }
 }
 
@@ -478,13 +519,14 @@ async function refreshTerminalOutputs() {
       }));
     if (!terminals.length) return;
     const result = await window.orca.plugin.request("sessions.output", { terminals });
-    result.outputs.forEach(function(output) {
+    (result.outputs || []).forEach(function(output) {
       const session = currentSessions.find(item => item.id === output.id && item.terminalId === output.terminalId);
       if (!session || !output.ok) return;
       if (output.signature === session.outputSignature) return;
       session.outputSignature = output.signature;
       if (output.content && output.content !== session.lastMessage) {
         session.lastMessage = output.content;
+        session.outputAt = result.at;
         session.updatedAt = result.at;
         updateSessionItem(session);
       }
@@ -500,18 +542,16 @@ async function refreshTerminalOutputs() {
   }
 }
 
-window.orca.plugin.on("sessions.changed", function() {
+function scheduleSessionRefresh() {
   scheduleOutputRefresh();
   scheduleCatalogRefresh();
-});
+}
 
-window.orca.plugin.on("sessions.refreshed", function() {
-  scheduleOutputRefresh();
-  scheduleCatalogRefresh();
-});
+window.orca.plugin.on("sessions.changed", scheduleSessionRefresh);
+window.orca.plugin.on("sessions.refreshed", scheduleSessionRefresh);
 
 function scheduleOutputRefresh(delay) {
-  if (changeRefreshTimer) return;
+  if (changeRefreshTimer) clearTimeout(changeRefreshTimer);
   changeRefreshTimer = setTimeout(function() {
     changeRefreshTimer = null;
     refreshRuntime();
@@ -520,19 +560,25 @@ function scheduleOutputRefresh(delay) {
 }
 
 function scheduleCatalogRefresh(delay) {
-  if (catalogRefreshTimer) return;
+  if (catalogRefreshTimer) clearTimeout(catalogRefreshTimer);
   catalogRefreshTimer = setTimeout(function() {
     catalogRefreshTimer = null;
     refreshCatalog();
-  }, delay || 30000);
+  }, delay == null ? 500 : delay);
 }
 
 async function load(options) {
+  viewRevision++;
+  if (catalogRefreshTimer) {
+    clearTimeout(catalogRefreshTimer);
+    catalogRefreshTimer = null;
+  }
   if (loading) {
     refreshQueued = true;
     return;
   }
   loading = true;
+  const revision = viewRevision;
   const silent = options && options.silent;
   const list = byId("list");
   const scrollTop = list.scrollTop;
@@ -547,21 +593,29 @@ async function load(options) {
       agent: agentFilter,
       status: statusFilter
     });
+    if (revision !== viewRevision) return;
+    if (!Array.isArray(result)) throw new Error("Invalid session list response");
     statuses.clear();
     currentSessions = result;
     render(result);
     list.scrollTop = scrollTop;
-    byId("more").disabled = result.length < shown;
+    byId("more").disabled = statusFilter === "all" && result.length < shown;
     byId("more").textContent = "Load 10 more";
   } catch (error) {
     console.error(error);
-    list.replaceChildren(emptyState("Refresh failed"));
+    if (revision === viewRevision && (!silent || !hadContent)) {
+      list.replaceChildren(emptyState("Refresh failed"));
+    }
     byId("more").disabled = false;
   } finally {
     loading = false;
     if (refreshQueued) {
       refreshQueued = false;
+      catalogRefreshAfterLoad = false;
       setTimeout(function() { load({ silent: true }); }, 20);
+    } else if (catalogRefreshAfterLoad) {
+      catalogRefreshAfterLoad = false;
+      setTimeout(refreshCatalog, 0);
     }
   }
 }
@@ -672,12 +726,19 @@ async function openSession(session, item) {
       report("已运行，但找不到终端。请从 Orca 终端列表切换。", true);
       return;
     }
-    if (!result.ok) return;
+    if (!result.ok) {
+      report("跳转未执行：" + JSON.stringify(result), true);
+      return;
+    }
     if (result.terminalId) session.terminalId = result.terminalId;
-    await window.orca.plugin.request("sessions.markRead", {
-      id: session.id,
-      agent: session.agent
-    });
+    try {
+      await window.orca.plugin.request("sessions.markRead", {
+        id: session.id,
+        agent: session.agent
+      });
+    } catch (error) {
+      report("标记已读失败：" + (error.message || error), true);
+    }
     session.unread = false;
     item.classList.remove("unread");
     const pill = item.querySelector(".unread-pill");
@@ -741,10 +802,15 @@ document.addEventListener("visibilitychange", function() {
 
 function setRefreshInterval(seconds) {
   refreshInterval = seconds;
+  const catalogSeconds = Math.max(30, seconds * 6);
   byId("refreshInterval").value = String(seconds);
-  byId("refreshInterval").title = "Pull terminal output every " + seconds + " seconds; scan session files every 30 seconds";
+  byId("refreshInterval").title = "Pull terminal output every " + seconds +
+    " seconds; scan session files every " + catalogSeconds + " seconds";
   if (refreshTimer) clearInterval(refreshTimer);
-  if (catalogRefreshTimer) clearInterval(catalogRefreshTimer);
+  if (catalogRefreshTimer) {
+    clearTimeout(catalogRefreshTimer);
+    catalogRefreshTimer = null;
+  }
   if (catalogIntervalTimer) clearInterval(catalogIntervalTimer);
   refreshTimer = setInterval(function() {
     if (!document.hidden) {
@@ -754,26 +820,12 @@ function setRefreshInterval(seconds) {
   }, seconds * 1000);
   catalogIntervalTimer = setInterval(function() {
     if (!document.hidden) refreshCatalog();
-  }, Math.max(30, seconds * 6) * 1000);
+  }, catalogSeconds * 1000);
 }
 
 byId("refreshInterval").addEventListener("change", function(event) {
   setRefreshInterval(Number(event.target.value) || 5);
 });
-
-(async function subscribeAgentEvents() {
-  try {
-    await window.orca.host.call("events.subscribe", { event: "agent.status.changed" });
-    if (typeof window.orca.on === "function") {
-      window.orca.on("agent.status.changed", function(payload) {
-        if (!document.hidden) applyAgentStatus(payload);
-      });
-    }
-  } catch (error) {
-    byId("live").classList.add("off");
-    console.warn("agent status subscription unavailable:", error);
-  }
-})();
 
 window.orca.plugin.on("sessions.runtime", function(payload) {
   if (!document.hidden) applyAgentStatus(payload);

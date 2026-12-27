@@ -7,6 +7,7 @@ const logDecoder = new TextDecoder("utf8");
 const sessionCursors = new Map();
 const codexTitleCache = {};
 const codexTitleCursor = createSessionCursor();
+const MAX_READ_BYTES = 4 * 1024 * 1024;
 
 async function readCodexTitles() {
   const indexPath = path.join(os.homedir(), ".codex", "session_index.jsonl");
@@ -17,12 +18,13 @@ async function readCodexTitles() {
       () => { for (const key of Object.keys(codexTitleCache)) delete codexTitleCache[key]; },
       line => {
         let event;
-        try { event = JSON.parse(line); } catch (error) { return; }
+        try { event = JSON.parse(line); } catch { return; }
+        if (!event || typeof event !== "object") return;
         if (event.id && typeof event.thread_name === "string" && event.thread_name.trim()) {
           codexTitleCache[event.id] = event.thread_name.trim();
         }
       });
-  } catch (error) {}
+  } catch {}
   return codexTitleCache;
 }
 
@@ -55,7 +57,7 @@ async function readSessionLogUpdates(filePath, cursor, stat, resetCursor, onLine
     resetCursor(cursor);
   }
   cursor.initialized = true;
-  const length = stat.size - cursor.size;
+  const length = Math.min(stat.size - cursor.size, MAX_READ_BYTES);
   if (length <= 0) {
     cursor.size = stat.size;
     cursor.mtimeMs = stat.mtimeMs;
@@ -64,8 +66,13 @@ async function readSessionLogUpdates(filePath, cursor, stat, resetCursor, onLine
   const handle = await fs.promises.open(filePath, "r");
   try {
     const bytes = Buffer.allocUnsafe(length);
-    const read = await handle.read(bytes, 0, length, cursor.size);
-    const chunk = bytes.subarray(0, read.bytesRead);
+    let offset = 0;
+    while (offset < length) {
+      const read = await handle.read(bytes, offset, length - offset, cursor.size + offset);
+      if (!read.bytesRead) break;
+      offset += read.bytesRead;
+    }
+    const chunk = bytes.subarray(0, offset);
     const combined = cursor.pending ? Buffer.concat([cursor.pending, chunk]) : chunk;
     const boundary = combined.lastIndexOf(0x0a);
     if (boundary >= 0) {
@@ -77,7 +84,7 @@ async function readSessionLogUpdates(filePath, cursor, stat, resetCursor, onLine
     } else {
       cursor.pending = Buffer.from(combined);
     }
-    cursor.size = stat.size;
+    cursor.size += offset;
     cursor.mtimeMs = stat.mtimeMs;
   } finally {
     await handle.close();
@@ -96,7 +103,8 @@ function resetRpiCursor(cursor) {
 
 function processRpiLine(cursor, line) {
   let event;
-  try { event = JSON.parse(line); } catch (error) { return; }
+  try { event = JSON.parse(line); } catch { return; }
+  if (!event || typeof event !== "object") return;
   if (!cursor.header && event.kind === "header") {
     cursor.header = event;
     return;
@@ -123,7 +131,8 @@ function processRpiLine(cursor, line) {
 
 function rpiSessionFromCursor(cursor, stat) {
   const header = cursor.header;
-  if (!header || header.kind !== "header") return null;
+  if (!header || header.kind !== "header" ||
+      typeof header.id !== "string" || !header.id) return null;
   if (header.parentSessionId || header.legacyParentSessionPath) return null;
   const lastTs = Number(cursor.lastTs) || Number(header.createdAt) || stat.mtimeMs;
   return {
@@ -155,7 +164,8 @@ function resetCodexCursor(cursor) {
 
 function processCodexLine(cursor, line) {
   let event;
-  try { event = JSON.parse(line); } catch (error) { return; }
+  try { event = JSON.parse(line); } catch { return; }
+  if (!event || typeof event !== "object") return;
   if (event.type === "session_meta") {
     cursor.meta = event.payload;
     return;
@@ -186,7 +196,7 @@ function processCodexLine(cursor, line) {
 
 function codexSessionFromCursor(cursor, stat) {
   const payload = cursor.meta;
-  if (!payload?.id) return null;
+  if (!payload || typeof payload.id !== "string" || !payload.id) return null;
   if (payload.source && payload.source.subagent) return null;
   return {
     id: payload.id,
@@ -218,12 +228,12 @@ export async function scanRpiSessions(limit, cutoff) {
       files = fs.readdirSync(dirPath).filter(file =>
         file.endsWith(".jsonl") && !file.includes(".lock") && !file.includes(".progress")
       );
-    } catch (error) { continue; }
+    } catch { continue; }
     for (const file of files) {
       const filePath = path.join(dirPath, file);
       try {
         candidates.push({ filePath, stat: fs.statSync(filePath) });
-      } catch (error) {}
+      } catch {}
     }
   }
   candidates.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
@@ -244,7 +254,7 @@ export async function scanRpiSessions(limit, cutoff) {
       });
       const session = rpiSessionFromCursor(cursor, candidate.stat);
       if (session && (!cutoff || session.updatedAt >= cutoff)) latest.set(session.id, session);
-    } catch (error) {}
+    } catch {}
   }
   return [...latest.values()].filter(session => Boolean(session.firstMessage));
 }
@@ -259,7 +269,7 @@ export async function scanCodexSessions(limit, cutoff) {
   async function walk(dir, depth) {
     if (depth > 5) return;
     let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (error) { return; }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
@@ -267,7 +277,7 @@ export async function scanCodexSessions(limit, cutoff) {
       } else if (entry.name.endsWith(".jsonl") && !entry.name.includes(".lock") && !entry.name.includes(".progress")) {
         try {
           candidates.push({ fullPath, stat: fs.statSync(fullPath) });
-        } catch (error) {}
+        } catch {}
       }
     }
   }
@@ -294,12 +304,24 @@ export async function scanCodexSessions(limit, cutoff) {
         session.title = codexTitles[session.id] || session.title;
         if (!cutoff || session.updatedAt >= cutoff) latest.set(session.id, session);
       }
-    } catch (error) {}
+    } catch {}
   }
   return [...latest.values()].filter(session => Boolean(session.firstMessage)).slice(0, limit);
 }
 
+function readFirstLine(filePath) {
+  const handle = fs.openSync(filePath, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(8192);
+    const bytesRead = fs.readSync(handle, buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, bytesRead).toString("utf8").split(/\r?\n/, 1)[0];
+  } finally {
+    fs.closeSync(handle);
+  }
+}
+
 export function findRpiSessionFile(sessionId) {
+  if (typeof sessionId !== "string" || !sessionId) return null;
   const sessionsDir = path.join(os.homedir(), ".rpi", "sessions");
   if (!fs.existsSync(sessionsDir)) return null;
   for (const dir of fs.readdirSync(sessionsDir, { withFileTypes: true })) {
@@ -309,18 +331,19 @@ export function findRpiSessionFile(sessionId) {
       const files = fs.readdirSync(dirPath).filter(file =>
         file.endsWith(".jsonl") && !file.includes(".lock") && !file.includes(".progress") && file.includes(sessionId)
       );
-      let latest = null;
-      let latestMtime = -1;
-      for (const file of files) {
+      const candidates = files.map(file => {
         const filePath = path.join(dirPath, file);
-        const mtime = fs.statSync(filePath).mtimeMs;
-        if (mtime > latestMtime) {
-          latest = filePath;
-          latestMtime = mtime;
-        }
+        return { filePath, mtimeMs: fs.statSync(filePath).mtimeMs };
+      }).sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const candidate of candidates) {
+        try {
+          const header = JSON.parse(readFirstLine(candidate.filePath));
+          if (header?.kind === "header" && header.id === sessionId) {
+            return { filePath: candidate.filePath, header };
+          }
+        } catch {}
       }
-      if (latest) return latest;
-    } catch (error) {}
+    } catch {}
   }
   return null;
 }

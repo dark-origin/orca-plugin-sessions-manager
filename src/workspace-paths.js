@@ -9,11 +9,13 @@ const runOrcaCli = promisify(execFile);
 function orcaCliPath() {
   const localAppData = process.env.LOCALAPPDATA;
   if (!localAppData) return "orca";
-  return localAppData + "\\Programs\\orca\\resources\\bin\\orca.exe";
+  const cliPath = localAppData + "\\Programs\\orca\\resources\\bin\\orca.exe";
+  return fs.existsSync(cliPath) ? cliPath : "orca";
 }
 
 export function resolveMovedCwd(cwd, workspaces) {
   if (!cwd) return cwd;
+  if (fs.existsSync(cwd)) return cwd;
   const oldName = path.basename(cwd).toLowerCase();
   const candidates = workspaces.filter(workspace =>
     workspace.path && fs.existsSync(workspace.path) &&
@@ -46,6 +48,10 @@ export function resolveMovedCwd(cwd, workspaces) {
 
 function collectTerminalPanes(value, output = []) {
   if (!value || typeof value !== "object") return output;
+  if (Array.isArray(value)) {
+    for (const child of value) collectTerminalPanes(child, output);
+    return output;
+  }
   if (value.type === "terminal" && value.handle) output.push(value);
   for (const child of [value.panes, ...(value.tabs || [])]) {
     collectTerminalPanes(child, output);
@@ -62,15 +68,19 @@ export function isActiveTerminalPane(layout, terminalId) {
   return Boolean(pane && (pane.active === true || tab.activeLeafId === pane.leafId));
 }
 
-export async function readTerminalLayout(workspaceId, report) {
+export async function readTerminalLayout(workspaceId, report, workspacePath) {
   try {
     const { stdout } = await runOrcaCli(orcaCliPath(), [
       "terminal", "list", "--worktree", workspaceId,
       "--include-visual-layouts", "--json"
     ], { windowsHide: true, timeout: 5000 });
     const parsed = JSON.parse(stdout);
-    return parsed?.result?.visualLayouts?.find(layout => layout.worktreeId === workspaceId) ||
-      parsed?.result?.visualLayouts?.[0] || null;
+    const layouts = parsed?.result?.visualLayouts;
+    if (!Array.isArray(layouts) || !layouts.length) return null;
+    const normalizedPath = workspacePath ? norm(workspacePath) : "";
+    return layouts.find(layout => layout.worktreeId === workspaceId) ||
+      layouts.find(layout => normalizedPath && norm(layout.worktreePath) === normalizedPath) ||
+      (layouts.length === 1 ? layouts[0] : null);
   } catch (error) {
     report("terminal visual layout 读取失败", { workspaceId, error: error.message });
     return null;

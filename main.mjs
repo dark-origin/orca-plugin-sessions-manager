@@ -4,17 +4,35 @@ import { normalizeRuntimeStatus } from "./src/status.js";
 import { resolveMovedCwd } from "./src/workspace-paths.js";
 import { watchSessionFiles } from "./src/session-watcher.js";
 
+const AGENT_FILTERS = new Set(["all", "codex", "rpi"]);
+const STATUS_FILTERS = new Set(["all", "working", "done", "failed", "waiting"]);
+const SESSION_AGENTS = new Set(["codex", "rpi"]);
+const MAX_LIMIT = 1000;
+const workerDisposables = [];
+let closeSessionWatcher = null;
+
 function parseListQuery(input) {
-  const limit = Math.max(1, Number(input?.limit) || 10);
-  const days = Number(input?.days) > 0 ? Number(input.days) : null;
-  const status = input?.status || "all";
+  const limitValue = Number(input?.limit ?? 10);
+  if (!Number.isFinite(limitValue) || limitValue < 1) {
+    throw new Error("limit must be a positive number");
+  }
+  const limit = Math.min(MAX_LIMIT, Math.floor(limitValue));
+  const daysValue = Number(input?.days ?? 0);
+  if (!Number.isFinite(daysValue) || daysValue < 0) {
+    throw new Error("days must be a non-negative number");
+  }
+  const days = daysValue > 0 ? daysValue : null;
+  const agent = input?.agent ?? "all";
+  if (!AGENT_FILTERS.has(agent)) throw new Error("unknown agent filter: " + agent);
+  const status = input?.status ?? "all";
+  if (!STATUS_FILTERS.has(status)) throw new Error("unknown status filter: " + status);
   return {
     limit,
     days,
     cutoff: days ? Date.now() - days * 86400000 : 0,
-    agent: input?.agent || "all",
+    agent,
     status,
-    scanLimit: status === "all" ? limit : Math.min(limit * 4, 1000)
+    scanLimit: status === "all" ? limit : Math.min(Math.max(limit * 4, limit + 20), 2000)
   };
 }
 
@@ -24,15 +42,34 @@ function sortByUpdated(sessions) {
   );
 }
 
-async function scanSessions(agent, limit, cutoff) {
-  const sessions = [];
-  if (agent !== "codex") sessions.push(...await scanRpiSessions(limit, cutoff));
-  if (agent !== "rpi") sessions.push(...await scanCodexSessions(limit, cutoff));
-  return sessions;
+let scanQueue = Promise.resolve();
+
+function scanSessions(agent, limit, cutoff) {
+  const run = async () => {
+    const scans = [];
+    if (agent !== "codex") scans.push(scanRpiSessions(limit, cutoff));
+    if (agent !== "rpi") scans.push(scanCodexSessions(limit, cutoff));
+    const results = await Promise.allSettled(scans);
+    const sessions = results.flatMap(result => result.status === "fulfilled" ? result.value : []);
+    const errors = results.filter(result => result.status === "rejected");
+    if (!sessions.length && errors.length) throw errors[0].reason;
+    return sessions;
+  };
+  const result = scanQueue.then(run, run);
+  scanQueue = result.catch(() => {});
+  return result;
 }
 
 function matchesStatus(session, status) {
   return status === "all" || session.status === status;
+}
+
+function assertSessionRef(input) {
+  if (!input || typeof input.id !== "string" || !input.id ||
+      input.id.length > 200 || /\p{Cc}/u.test(input.id) ||
+      !SESSION_AGENTS.has(input.agent)) {
+    throw new Error("valid id and agent required");
+  }
 }
 
 async function mergeOrcaHistory(orca, sessions) {
@@ -54,11 +91,15 @@ async function mergeOrcaHistory(orca, sessions) {
 
 async function readStoredSessionState(orca, session) {
   const keyPrefix = session.agent + ":" + session.id;
-  const readAt = Number(await orca.storage.get("read:" + keyPrefix)) || 0;
+  const [readValue, terminalValue, override] = await Promise.all([
+    orca.storage.get("read:" + keyPrefix),
+    orca.storage.get("term:" + keyPrefix),
+    orca.storage.get("status:" + keyPrefix)
+  ]);
+  const readAt = Number(readValue) || 0;
   const updatedAt = session.updatedAt || session.createdAt || 0;
   session.unread = updatedAt > readAt;
-  session.terminalId = await orca.storage.get("term:" + keyPrefix) || null;
-  const override = await orca.storage.get("status:" + keyPrefix);
+  session.terminalId = typeof terminalValue === "string" && terminalValue ? terminalValue : null;
   const storedStatus = override ? normalizeRuntimeStatus(override) : null;
   session.status = storedStatus === "working" ? null : storedStatus;
 }
@@ -71,8 +112,11 @@ function applyRuntimeStatus(sessions, runningAgents, agentRuntime) {
     if (agent?.terminalId) agentsByTerminalId.set(String(agent.terminalId), agent);
   }
   for (const session of sessions) {
+    const terminalAgent = session.terminalId
+      ? agentsByTerminalId.get(String(session.terminalId))
+      : null;
     const runningAgent = agentsBySessionId.get(session.id) ||
-      (session.terminalId && agentsByTerminalId.get(session.terminalId));
+      (agentMatchesSession(terminalAgent, session) ? terminalAgent : null);
     if (runningAgent?.terminalId) session.terminalId = runningAgent.terminalId;
     if (runningAgent?.workspaceId && !session.workspaceId) {
       session.workspaceId = runningAgent.workspaceId;
@@ -81,12 +125,16 @@ function applyRuntimeStatus(sessions, runningAgents, agentRuntime) {
   }
 }
 
+function agentMatchesSession(agent, session) {
+  return Boolean(agent && (agent.sessionId === session.id ||
+    (!agent.sessionId && session.agent === "rpi")));
+}
+
 function cleanTerminalLine(value) {
   return String(value || "")
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
-    .replace(/\x1b\[[?0-9;]*[A-Za-z]/g, "")
-    .replace(/\x1b\][0-9];[^\x07]*(?:\x07|\x1b\\)?/g, "")
-    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
+    .replace(/\p{Cc}\][^\p{Cc}]*(?:\p{Cc}\\|\p{Cc})/gu, "")
+    .replace(/\p{Cc}\[[?0-9;]*[A-Za-z]/gu, "")
+    .replace(/\p{Cc}/gu, "")
     .replace(/^(?:[\s⠀-⣿⏳⌛✻✳⚠❓❔•·▌❯›>])+/, "")
     .trim();
 }
@@ -124,7 +172,7 @@ function terminalSignature(value) {
 export default function activate(orca) {
   orca.log("RPI Sessions plugin activated");
   const agentRuntime = createAgentRuntime(orca);
-  watchSessionFiles(payload => {
+  closeSessionWatcher = watchSessionFiles(payload => {
     orca.panels.post("sessions.changed", payload);
   }, 30000);
 
@@ -139,6 +187,7 @@ export default function activate(orca) {
       );
     } catch (error) {
       orca.log("session scan error: " + error.message);
+      throw error;
     }
 
     let workspaces = [];
@@ -161,7 +210,7 @@ export default function activate(orca) {
     await Promise.all(sessions.map(async session => {
       try {
         await readStoredSessionState(orca, session);
-      } catch (error) {
+      } catch {
         session.unread = true;
       }
     }));
@@ -175,7 +224,11 @@ export default function activate(orca) {
   orca.panels.handle("sessions.catalog", async input => {
     const query = parseListQuery(input);
     let sessions = await scanSessions(query.agent, query.scanLimit, query.cutoff);
-    await mergeOrcaHistory(orca, sessions);
+    try {
+      await mergeOrcaHistory(orca, sessions);
+    } catch (error) {
+      orca.log("catalog history merge failed: " + error.message);
+    }
     let runningAgents = [];
     try {
       const workspaces = (await orca.host.call("workspace.list"))?.workspaces || [];
@@ -196,7 +249,6 @@ export default function activate(orca) {
     applyRuntimeStatus(sessions, runningAgents, agentRuntime);
     return {
       available: true,
-      truncated: false,
       sessions: sortByUpdated(sessions)
         .filter(session => matchesStatus(session, query.status))
         .slice(0, query.limit)
@@ -253,16 +305,17 @@ export default function activate(orca) {
   orca.panels.handle("sessions.current", input => agentRuntime.isCurrentSession(input));
 
   orca.panels.handle("sessions.setStatus", async input => {
-    if (!input?.id || !input?.agent || !input?.status) {
-      throw new Error("id, agent and status required");
-    }
+    assertSessionRef(input);
+    if (!input?.status) throw new Error("status required");
     const status = normalizeRuntimeStatus(input.status);
-    await orca.storage.set("status:" + input.agent + ":" + input.id, status);
+    const key = "status:" + input.agent + ":" + input.id;
+    if (status === "working") await orca.storage.delete(key);
+    else await orca.storage.set(key, status);
     return { ok: true, status };
   });
 
   orca.panels.handle("sessions.markRead", async input => {
-    if (!input?.id || !input?.agent) throw new Error("id and agent required");
+    assertSessionRef(input);
     await orca.storage.set("read:" + input.agent + ":" + input.id, String(Date.now()));
     return { ok: true };
   });
@@ -274,16 +327,28 @@ export default function activate(orca) {
     agentRuntime.openSession(input, input?.confirmed === true, context)
   );
 
-  orca.commands.register("rpi-sessions.refresh", async () => {
+  workerDisposables.push(orca.commands.register("rpi-sessions.refresh", async () => {
     orca.panels.post("sessions.refreshed", {});
     return "Refreshed";
-  });
+  }));
 
-  orca.events.on("agent.status.changed", payload => {
+  workerDisposables.push(orca.events.on("agent.status.changed", payload => {
     orca.panels.post("sessions.runtime", payload);
-  });
+  }));
 
-  orca.events.on("workspace.changed", payload => {
+  workerDisposables.push(orca.events.on("workspace.changed", payload => {
     orca.panels.post("sessions.changed", payload);
-  });
+  }));
+}
+
+export function deactivate() {
+  for (const disposable of workerDisposables.splice(0)) {
+    try {
+      disposable.dispose();
+    } catch {}
+  }
+  if (closeSessionWatcher) {
+    closeSessionWatcher();
+    closeSessionWatcher = null;
+  }
 }

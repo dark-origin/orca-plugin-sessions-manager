@@ -30,9 +30,6 @@ body {
 }
 .btn:hover:not(:disabled) { color: var(--fg); background: var(--soft); }
 .btn:disabled { opacity: .45; cursor: default; }
-#live { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-#live.off { background: var(--muted); opacity: .5; }
-
 #refreshInterval {
   appearance: none; border: 1px solid var(--line); background: transparent; color: var(--muted);
   height: 20px; padding: 0 7px; border-radius: 999px; cursor: pointer;

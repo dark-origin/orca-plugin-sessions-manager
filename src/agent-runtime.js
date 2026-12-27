@@ -13,14 +13,15 @@ export function createAgentRuntime(orca) {
   const opening = new Map();
 
   async function listAllAgents(workspaces, report) {
-    const results = await Promise.allSettled(workspaces.map(async workspace => {
+    const inventory = Array.isArray(workspaces) ? workspaces : [];
+    const results = await Promise.allSettled(inventory.map(async workspace => {
       const { agents } = await orca.host.call("agents.list", { workspaceId: workspace.id });
       return agents.map(agent => ({ ...agent, workspaceId: workspace.id }));
     }));
     if (report) {
       results.forEach((result, index) => {
         report("agents.list", {
-          workspaceId: workspaces[index].id,
+          workspaceId: inventory[index].id,
           count: result.value?.length,
           error: result.reason?.message
         });
@@ -33,8 +34,15 @@ export function createAgentRuntime(orca) {
   }
 
   function resolveTerminalState(agent) {
+    if (!agent) return null;
     return statusFromTerminalTitle(agent?.title) ||
       normalizeRuntimeStatus(agent?.mainAgent?.outcome || agent?.mainAgent?.state || agent?.state || agent?.status);
+  }
+
+  function pathContains(parent, child) {
+    if (!parent || !child) return false;
+    const prefix = parent.endsWith("/") ? parent : parent + "/";
+    return child === parent || child.startsWith(prefix);
   }
 
   function normalizeTitle(value) {
@@ -56,6 +64,10 @@ export function createAgentRuntime(orca) {
   }
 
   async function isCurrentSession(input) {
+    if (!input || typeof input.id !== "string" || !input.id ||
+        !["codex", "rpi"].includes(input.agent)) {
+      throw new Error("Invalid session");
+    }
     const context = await orca.host.call("workspace.readContext");
     if (!context?.workspaceId || !context.terminals?.length) {
       return { current: false, reason: "no-workspace" };
@@ -66,7 +78,7 @@ export function createAgentRuntime(orca) {
     const { agents } = await listAllAgents([{ id: context.workspaceId }]);
     const sessionAgents = agents.filter(agent =>
       agent.sessionId === input?.id ||
-      (input?.terminalId && agent.terminalId === input.terminalId)
+      (!agent.sessionId && input?.terminalId && agent.terminalId === input.terminalId)
     );
     const knownTerminalMatches = input?.terminalId ?
       context.terminals.filter(term => {
@@ -96,7 +108,7 @@ export function createAgentRuntime(orca) {
     }
     const layout = await readTerminalLayout(context.workspaceId, () => {});
     const active = isActiveTerminalPane(layout, terminalId) ||
-      context.terminals.length === 1;
+      (!layout && context.terminals.length === 1);
     return {
       current: active,
       terminalId,
@@ -136,9 +148,19 @@ export function createAgentRuntime(orca) {
     const knownTerminalIds = [...new Set(
       [input.terminalId, storedTerminalId].filter(Boolean).map(String)
     )];
-    const terminalLists = await Promise.all(workspaces.map(workspace =>
+    const terminalResults = await Promise.allSettled(workspaces.map(workspace =>
       orca.host.call("terminal.list", { workspaceId: workspace.id })
     ));
+    const terminalLists = terminalResults.map((result, index) => {
+      if (result.status === "fulfilled") return result.value;
+      report("terminal.list 失败", {
+        workspaceId: workspaces[index].id,
+        error: result.reason?.message
+      });
+      return { terminals: [], truncated: true };
+    });
+    const terminalIncomplete = terminalResults.some(result => result.status === "rejected") ||
+      terminalLists.some(list => list.truncated);
     const openTerminals = terminalLists.flatMap((list, index) =>
       list.terminals.map(terminal => ({
         ...terminal,
@@ -226,10 +248,7 @@ export function createAgentRuntime(orca) {
     if (input.agent === "rpi") {
       const stored = await orca.storage.get("term:rpi:" + input.id);
       report("RPI 缓存映射", { terminalId: stored });
-      const lists = await Promise.all(workspaces.map(workspace =>
-        orca.host.call("terminal.list", { workspaceId: workspace.id })
-      ));
-      for (const [index, list] of lists.entries()) {
+      for (const [index, list] of terminalLists.entries()) {
         report("terminal.list", {
           workspaceId: workspaces[index].id,
           count: list.terminals.length,
@@ -242,6 +261,7 @@ export function createAgentRuntime(orca) {
         if (terminal && !agents.some(agent => agent.terminalId === terminal.id && agent.sessionId)) {
           report("RPI 终端标题匹配", { terminalId: terminal.id, cached: terminal.id === stored });
           return {
+            agent: "rpi",
             terminalId: terminal.id,
             title: terminal.title,
             workspaceId: workspaces[index].id,
@@ -249,7 +269,9 @@ export function createAgentRuntime(orca) {
           };
         }
       }
-      if (lists.some(list => list.truncated)) throw new Error("终端列表不完整，请稍后重试。");
+      if (terminalLists.some(list => list.truncated)) {
+        throw new Error("终端列表不完整，请稍后重试。");
+      }
     }
 
     const history = await orca.host.call("agent.listSessions", { limit: 200 });
@@ -262,6 +284,7 @@ export function createAgentRuntime(orca) {
     if (history.sessions.some(session => session.sessionId === input.id && session.running)) {
       return { running: true };
     }
+    if (terminalIncomplete) throw new Error("终端列表不完整，请稍后重试。");
     return null;
   }
 
@@ -280,14 +303,24 @@ export function createAgentRuntime(orca) {
       terminalIds: context?.terminals?.map(term => term.id),
       target: terminalId
     });
+    let layout = null;
+    let layoutLoaded = false;
+    const loadLayout = async () => {
+      if (!layoutLoaded) {
+        layout = await readTerminalLayout(workspaceId, report, target.workspace?.path);
+        layoutLoaded = true;
+      }
+      return layout;
+    };
     if (context?.workspaceId === workspaceId) {
-      const layout = await readTerminalLayout(workspaceId, report);
-      const active = isActiveTerminalPane(layout, terminalId) || isOnlyVisibleTarget(context);
+      const currentLayout = await loadLayout();
+      const active = isActiveTerminalPane(currentLayout, terminalId) ||
+        (!currentLayout && isOnlyVisibleTarget(context));
       report("当前终端状态", {
         workspaceId,
         target: terminalId,
         active,
-        layoutFound: Boolean(layout),
+        layoutFound: Boolean(currentLayout),
         onlyVisibleTarget: isOnlyVisibleTarget(context)
       });
       if (active) {
@@ -306,12 +339,13 @@ export function createAgentRuntime(orca) {
       if (!containsTarget(context)) throw new Error("工作区尚未显示目标终端，请稍后重试。");
       report("已切换到工作区「" + workspaceName + "」");
       if (target.agent === "codex") {
-        const layout = await readTerminalLayout(workspaceId, report);
-        if (isActiveTerminalPane(layout, terminalId) || isOnlyVisibleTarget(context)) {
+        const switchedLayout = await loadLayout();
+        if (isActiveTerminalPane(switchedLayout, terminalId) ||
+          (!switchedLayout && isOnlyVisibleTarget(context))) {
           report("工作区切换后目标已是当前终端，无需重复聚焦");
           return { ok: true, terminalId, existing: true, alreadyFocused: true };
         }
-        if (layout) {
+        if (switchedLayout) {
           report("工作区切换后目标未激活，聚焦目标终端");
         } else {
           report("跳过 terminal.focus", {
@@ -326,8 +360,8 @@ export function createAgentRuntime(orca) {
       report("已在工作区「" + workspaceName + "」，无需切换");
     }
     if (target.agent === "codex" && (terminalState === "working" || terminalState === "waiting")) {
-      const layout = await readTerminalLayout(workspaceId, report);
-      if (!layout) {
+      const stateLayout = await loadLayout();
+      if (!stateLayout) {
         report("跳过 terminal.focus", {
           terminalId,
           state: terminalState,
@@ -335,14 +369,15 @@ export function createAgentRuntime(orca) {
         });
         return { ok: true, terminalId, existing: true, focusDeferred: true, state: terminalState };
       }
-      if (isActiveTerminalPane(layout, terminalId)) {
+      if (isActiveTerminalPane(stateLayout, terminalId)) {
         report("目标已是当前终端，无需聚焦");
         return { ok: true, terminalId, existing: true, alreadyFocused: true };
       }
       report("布局确认目标未激活，聚焦目标终端", { terminalId, state: terminalState });
     }
-    const preFocusLayout = await readTerminalLayout(workspaceId, report);
-    if (isActiveTerminalPane(preFocusLayout, terminalId) || isOnlyVisibleTarget(context)) {
+    const preFocusLayout = await loadLayout();
+    if (isActiveTerminalPane(preFocusLayout, terminalId) ||
+      (!preFocusLayout && isOnlyVisibleTarget(context))) {
       report("terminal.focus 前目标已是当前终端，已跳过");
       return { ok: true, terminalId, existing: true, alreadyFocused: true };
     }
@@ -365,7 +400,7 @@ export function createAgentRuntime(orca) {
         for (const workspace of ws.workspaces) {
           const workspacePath = norm(workspace.path);
           if (normalizedCwd && workspacePath &&
-            (normalizedCwd.startsWith(workspacePath) || workspacePath.startsWith(normalizedCwd))) {
+            (pathContains(workspacePath, normalizedCwd) || pathContains(normalizedCwd, workspacePath))) {
             workspaceId = workspace.id;
             orca.log("codex matched workspace: " + workspaceId + " path=" + workspace.path);
             break;
@@ -387,13 +422,25 @@ export function createAgentRuntime(orca) {
         agent: "codex",
         sessionId: input.id
       });
+      if (!result?.terminalId) throw new Error("Orca 未返回恢复终端");
       orca.log("codex resume: started=" + result.started + " term=" + result.terminalId);
       report("agent.resume 返回", { started: result.started, terminalId: result.terminalId });
       await orca.storage.set(storageKey, result.terminalId);
+      let resumedAgent = null;
+      try {
+        const { agents } = await orca.host.call("agents.list", { workspaceId });
+        resumedAgent = agents.find(agent =>
+          agent.terminalId === result.terminalId || agent.sessionId === input.id
+        ) || null;
+      } catch (error) {
+        orca.log("codex resumed agent lookup failed: " + error.message);
+      }
       await focusSession({
         agent: "codex",
         workspaceId,
         terminalId: result.terminalId,
+        title: resumedAgent?.title,
+        state: resumedAgent?.state || "working",
         workspace: ws.workspaces.find(workspace => workspace.id === workspaceId)
       }, report);
       return { ok: true, terminalId: result.terminalId, started: result.started };
@@ -404,7 +451,7 @@ export function createAgentRuntime(orca) {
       const titleMatch = "rpi " + input.id;
       const sessionFile = findRpiSessionFile(input.id);
       if (!sessionFile) throw new Error("Session file not found: " + input.id);
-      const header = JSON.parse(fs.readFileSync(sessionFile, "utf8").split("\n")[0]);
+      const header = sessionFile.header;
       const cwd = input.cwd && fs.existsSync(input.cwd) ? input.cwd : header.cwd;
       orca.log("rpi new terminal: cwd=" + cwd);
 
@@ -415,7 +462,7 @@ export function createAgentRuntime(orca) {
         for (const workspace of ws.workspaces) {
           const workspacePath = norm(workspace.path);
           if (normalizedCwd && workspacePath &&
-            (normalizedCwd.indexOf(workspacePath) === 0 || workspacePath.indexOf(normalizedCwd) === 0)) {
+            (pathContains(workspacePath, normalizedCwd) || pathContains(normalizedCwd, workspacePath))) {
             workspaceId = workspace.id;
             orca.log("matched ws: " + workspaceId);
             break;
@@ -437,12 +484,15 @@ export function createAgentRuntime(orca) {
         title: titleMatch,
         command
       });
+      if (!result?.terminalId) throw new Error("Orca 未返回新建终端");
       orca.log("terminal created: " + result.terminalId);
       report("terminal.create 返回", { terminalId: result.terminalId });
       await orca.storage.set(storageKey, result.terminalId);
       await focusSession({
+        agent: "rpi",
         workspaceId,
         terminalId: result.terminalId,
+        title: titleMatch,
         workspace: ws.workspaces.find(workspace => workspace.id === workspaceId)
       }, report);
       return { ok: true, terminalId: result.terminalId, existing: false };
@@ -452,7 +502,10 @@ export function createAgentRuntime(orca) {
   }
 
   function openSession(input, allowStart, context) {
-    if (!input?.id || !["codex", "rpi"].includes(input.agent)) throw new Error("Invalid session");
+    if (!input || typeof input.id !== "string" || !input.id ||
+        !["codex", "rpi"].includes(input.agent)) {
+      throw new Error("Invalid session");
+    }
     const key = input.agent + ":" + input.id;
     const traceId = input.traceId || Date.now().toString(36);
     const start = Date.now();

@@ -4,7 +4,9 @@ export function norm(path) {
 
 export function normalizeRuntimeStatus(value) {
   const text = String(value || "").toLowerCase();
-  if (/(failure|failed|error|crash|abort)/.test(text)) return "failed";
+  if (/(failure|failed|error|crash|abort|cancelled|canceled|stopped|terminated|exited|exit)/.test(text)) {
+    return "failed";
+  }
   if (/(success|completed|complete|done|finished)/.test(text)) return "done";
   if (/(permission|approval|waiting|blocked|paused|asking|ask|question|input)/.test(text)) return "waiting";
   if (/(working|running|thinking|busy|active)/.test(text)) return "working";
