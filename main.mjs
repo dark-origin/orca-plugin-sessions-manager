@@ -20,6 +20,26 @@ function isMeaningfulUserText(text) {
   );
 }
 
+async function readCodexTitles() {
+  const indexPath = path.join(os.homedir(), ".codex", "session_index.jsonl");
+  if (!fs.existsSync(indexPath)) return {};
+  const titles = {};
+  try {
+    const reader = readline.createInterface({
+      input: fs.createReadStream(indexPath, { encoding: "utf8" }),
+      crlfDelay: Infinity
+    });
+    for await (const line of reader) {
+      let event;
+      try { event = JSON.parse(line); } catch (e) { continue; }
+      if (event.id && typeof event.thread_name === "string" && event.thread_name.trim()) {
+        titles[event.id] = event.thread_name.trim();
+      }
+    }
+  } catch (e) {}
+  return titles;
+}
+
 function resolveMovedCwd(cwd, workspaces) {
   if (!cwd) return cwd;
   const oldName = path.basename(cwd).toLowerCase();
@@ -243,7 +263,8 @@ export default function activate(orca) {
       }
       if (!workspaceId) throw new Error("No workspace available");
 
-      const cmd = "rpi --session " + input.id;
+      const sessionDir = path.join(os.homedir(), ".rpi", "sessions");
+      const cmd = `rpi --session-dir "${sessionDir}" --session ${input.id}`;
       orca.log("creating terminal: ws=" + workspaceId + " cmd=" + cmd);
       const result = await orca.host.call("terminal.create", {
         workspaceId: workspaceId,
@@ -300,6 +321,7 @@ export default function activate(orca) {
       try {
         let header = null;
         let firstUser = null;
+        let sessionName = null;
         let lastMsg = null;
         let msgCount = 0;
         let lastTs = null;
@@ -314,6 +336,8 @@ export default function activate(orca) {
           try { event = JSON.parse(line); } catch (e) { lineIndex++; continue; }
           if (lineIndex === 0) {
             header = event;
+          } else if (event.kind === "fact" && event.fact === "name") {
+            sessionName = typeof event.name === "string" ? event.name.trim() : null;
           } else if (event.kind === "entry" && event.message && event.message.role) {
             msgCount++;
             const content = typeof event.message.content === "string" ? event.message.content : "";
@@ -327,12 +351,13 @@ export default function activate(orca) {
         }
 
         if (!header || header.kind !== "header") continue;
+        if (header.parentSessionId || header.legacyParentSessionPath) continue;
         lastTs = Number(lastTs) || Number(header.createdAt) || stat.mtimeMs;
         if (cutoff && lastTs < cutoff) continue;
         latest.set(header.id, {
           id: header.id,
           agent: "rpi",
-          title: firstUser || ("Session " + header.id.slice(0, 8)),
+          title: sessionName || firstUser || ("Session " + header.id.slice(0, 8)),
           cwd: header.cwd || null,
           workspaceId: null,
           createdAt: header.createdAt,
@@ -353,6 +378,7 @@ export default function activate(orca) {
   async function scanCodexSessions(limit, cutoff) {
     const sessionsDir = path.join(os.homedir(), ".codex", "sessions");
     if (!fs.existsSync(sessionsDir)) return [];
+    const codexTitles = await readCodexTitles();
     const latest = new Map();
     const candidates = [];
     const maxDepth = 5;
@@ -433,7 +459,7 @@ export default function activate(orca) {
         latest.set(payload.id, {
           id: payload.id,
           agent: "codex",
-          title: firstUser || ("Codex " + payload.id.slice(0, 8)),
+          title: codexTitles[payload.id] || firstUser || ("Codex " + payload.id.slice(0, 8)),
           cwd: currentCwd || payload.cwd || null,
           workspaceId: null,
           createdAt: payload.timestamp ? new Date(payload.timestamp).getTime() : stat.mtimeMs,
