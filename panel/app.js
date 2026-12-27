@@ -1,0 +1,594 @@
+let shown = 10;
+let days = 1;
+let agentFilter = "all";
+let loading = false;
+let refreshQueued = false;
+let refreshTimer = null;
+let refreshInterval = 5;
+let changeRefreshTimer = null;
+let openingSession = null;
+const statuses = new Map();
+let currentSessions = [];
+const itemNodes = new Map();
+
+function byId(id) {
+  return document.getElementById(id);
+}
+
+function ago(timestamp) {
+  if (!timestamp) return "";
+  const diff = Math.max(0, Date.now() - timestamp);
+  const minute = Math.floor(diff / 60000);
+  if (minute < 1) return "now";
+  if (minute < 60) return minute + "m";
+  const hour = Math.floor(minute / 60);
+  if (hour < 24) return hour + "h";
+  const day = Math.floor(hour / 24);
+  if (day < 7) return day + "d";
+  return new Date(timestamp).toLocaleDateString();
+}
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function projectName(cwd) {
+  const parts = String(cwd || "").replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts[parts.length - 1] || "-";
+}
+
+function normalizeStatus(value) {
+  const status = String(value || "").toLowerCase();
+  if (/(complete|completed|success|done|finished)/.test(status)) return "done";
+  if (/(fail|error|abort|crash|stopped|terminated|exit)/.test(status)) return "failed";
+  if (/(permission|approval|approve)/.test(status)) return "waiting";
+  if (/(ask|question|input|waiting|blocked|paused)/.test(status)) return "waiting";
+  if (/(working|running|thinking|busy)/.test(status)) return "working";
+  return "done";
+}
+
+function statusLabel(status) {
+  const labels = { working: "Working", done: "Done", failed: "Failed", waiting: "Waiting", idle: "Done" };
+  return labels[status] || "Idle";
+}
+
+function statusKey(session) {
+  return session.agent + ":" + session.id;
+}
+
+function sessionName(session) {
+  return session.title || session.id.slice(0, 8);
+}
+
+function sessionInfo(session) {
+  const status = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
+  return JSON.stringify({
+    id: session.id,
+    agent: session.agent,
+    name: sessionName(session),
+    status,
+    path: session.cwd || "",
+    workspaceId: session.workspaceId || null,
+    terminalId: session.terminalId || null,
+    createdAt: session.createdAt || null,
+    updatedAt: session.updatedAt || null,
+    messageCount: session.messageCount || 0,
+    lastUserMessage: session.lastUserMessage || session.firstMessage || "",
+    lastAssistantMessage: session.lastMessage || ""
+  }, null, 2);
+}
+
+function previewText(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+function appendPreview(parent, kind, label, value, skipValue) {
+  const text = previewText(value);
+  if (!text || text === previewText(skipValue)) return;
+  const node = element("div", "preview " + kind);
+  node.appendChild(element("span", "preview-label", label));
+  node.appendChild(document.createTextNode(text));
+  parent.appendChild(node);
+}
+
+function updatePreview(node, label, value) {
+  if (!node) return;
+  const text = previewText(value);
+  if (!text) return;
+  node.replaceChildren(element("span", "preview-label", label), document.createTextNode(text));
+}
+
+function sessionItem(session) {
+  const item = element("button", "item");
+  const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
+  if (session.unread) item.classList.add("unread");
+
+  const badge = element("div", "badge " + session.agent);
+  const logo = document.createElement("img");
+  logo.alt = session.agent;
+  logo.loading = "lazy";
+  logo.src = session.agent === "rpi" ? "logos/rpi.svg" : "logos/codex.svg";
+  badge.appendChild(logo);
+
+  const main = element("div", "main");
+  main.appendChild(element("div", "title", session.title || session.id.slice(0, 8)));
+  appendPreview(main, "user", "User", session.lastUserMessage || session.firstMessage, session.title);
+  appendPreview(main, "assistant", "AI", session.lastMessage);
+
+  const meta = element("div", "meta");
+  meta.appendChild(element("span", "state " + state, statusLabel(state)));
+  meta.appendChild(element("span", "project", projectName(session.cwd)));
+  meta.appendChild(element("span", "tag", session.agent));
+  if (session.unread) meta.appendChild(element("span", "unread-pill", "NEW"));
+  if (session.messageCount) meta.appendChild(element("span", null, session.messageCount + " msgs"));
+  main.appendChild(meta);
+
+  const side = element("div", "side");
+  side.appendChild(element("div", "time", ago(session.updatedAt || session.createdAt)));
+  side.appendChild(element("div", "dot " + state));
+
+  item.appendChild(badge);
+  item.appendChild(main);
+  item.appendChild(side);
+  item.dataset.key = statusKey(session);
+  item.addEventListener("click", function(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    openSession(session, item);
+  });
+  item.addEventListener("contextmenu", function(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    openSessionMenu(session, event.clientX, event.clientY);
+  });
+  return item;
+}
+
+const sessionMenu = byId("sessionMenu");
+
+function closeSessionMenu() {
+  sessionMenu.classList.remove("open");
+}
+
+function positionSessionMenu(x, y) {
+  const rect = sessionMenu.getBoundingClientRect();
+  sessionMenu.style.left = Math.min(x, window.innerWidth - rect.width - 8) + "px";
+  sessionMenu.style.top = Math.min(y, window.innerHeight - rect.height - 8) + "px";
+}
+
+function openSessionMenu(session, x, y) {
+  const actions = [
+    { label: "复制 Session ID", value: session.id },
+    { label: "复制会话信息", value: sessionInfo(session) },
+    { label: "复制路径", value: session.cwd || "" },
+    { label: "复制名称", value: sessionName(session) }
+  ];
+  sessionMenu.replaceChildren(...actions.map(function(action) {
+    const button = element("button", null, action.label);
+    button.type = "button";
+    button.setAttribute("role", "menuitem");
+    button.addEventListener("click", async function(event) {
+      event.stopPropagation();
+      try {
+        await copyText(action.value, action.label);
+      } catch (error) {
+        console.error(error);
+        logSession(action.label + "失败：" + (error.message || error), true);
+      }
+      closeSessionMenu();
+    });
+    return button;
+  }));
+  sessionMenu.classList.add("open");
+  sessionMenu.style.left = "0px";
+  sessionMenu.style.top = "0px";
+  positionSessionMenu(x, y);
+}
+
+async function copyText(value, label) {
+  const text = String(value || "");
+  if (!text) {
+    logSession(label + "跳过：内容为空", true);
+    return;
+  }
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      logSession("已复制：" + label + "：" + text.replace(/\s+/g, " ").slice(0, 120));
+      return;
+    } catch (error) {
+      console.warn("clipboard API failed:", error);
+    }
+  }
+  const helper = document.createElement("textarea");
+  helper.value = text;
+  helper.setAttribute("readonly", "readonly");
+  helper.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+  document.body.appendChild(helper);
+  helper.select();
+  const copied = document.execCommand("copy");
+  helper.remove();
+  if (!copied) throw new Error("浏览器复制命令失败");
+  logSession("已复制：" + label + "：" + text.replace(/\s+/g, " ").slice(0, 120));
+}
+
+document.addEventListener("click", closeSessionMenu);
+document.addEventListener("contextmenu", function(event) {
+  if (!event.target.closest(".item")) closeSessionMenu();
+});
+document.addEventListener("keydown", function(event) {
+  if (event.key === "Escape") closeSessionMenu();
+});
+byId("list").addEventListener("scroll", closeSessionMenu);
+window.addEventListener("blur", closeSessionMenu);
+
+function emptyState(title) {
+  const node = element("div", "empty");
+  node.appendChild(element("strong", null, "○"));
+  node.appendChild(element("div", null, title));
+  return node;
+}
+
+function render(sessions) {
+  const list = byId("list");
+  itemNodes.clear();
+  list.replaceChildren();
+  byId("count").textContent = sessions.length ? " " + sessions.length : "";
+  if (!sessions.length) {
+    list.appendChild(emptyState("No sessions in this range"));
+    return;
+  }
+  sessions.forEach(function(session) {
+    list.appendChild(sessionItem(session));
+  });
+}
+
+function updateSessionStatus(session, state) {
+  session.status = state;
+  statuses.set(statusKey(session), state);
+  const item = itemNodes.get(statusKey(session));
+  if (!item) return;
+  const stateNode = item.querySelector(".state");
+  const dotNode = item.querySelector(".dot");
+  if (stateNode) {
+    stateNode.className = "state " + state;
+    stateNode.textContent = statusLabel(state);
+  }
+  if (dotNode) dotNode.className = "dot " + state;
+}
+
+function isPausedOrEndedStatus(value) {
+  const state = normalizeStatus(value);
+  return state === "done" || state === "failed" || state === "waiting";
+}
+
+function statusSession(payload) {
+  const event = payload && payload.payload ? payload.payload : payload;
+  const sessionId = event.sessionId || event.session_id || event.agentSessionId || event.id;
+  const terminalId = event.terminalId || event.terminal_id;
+  return function(session) {
+    if (sessionId && session.id === sessionId) return true;
+    return Boolean(session.terminalId && terminalId && session.terminalId === terminalId);
+  };
+}
+
+function applyAgentStatus(payload) {
+  const event = payload && payload.payload ? payload.payload : payload;
+  const mainAgent = event.mainAgent || {};
+  const status = mainAgent.outcome || mainAgent.state || event.status || event.state || event.type;
+  if (!status) return;
+  const state = normalizeStatus(status);
+  const session = currentSessions.find(statusSession(payload));
+  if (!session) return;
+  if (event.sessionId || event.terminalId) scheduleChangeRefresh();
+  if (statuses.get(statusKey(session)) === state) return;
+  if (event.terminalId) session.terminalId = event.terminalId;
+  updateSessionStatus(session, state);
+  window.orca.plugin.request("sessions.setStatus", {
+    id: session.id,
+    agent: session.agent,
+    status: state
+  }).catch(console.error);
+  if (isPausedOrEndedStatus(state)) scheduleChangeRefresh(800);
+}
+
+async function refreshRuntime() {
+  try {
+    const result = await window.orca.plugin.request("sessions.runtime");
+    const bySession = new Map();
+    const byTerminal = new Map();
+    result.agents.forEach(function(agent) {
+      if (agent.sessionId) bySession.set(String(agent.sessionId), agent);
+      if (agent.terminalId) byTerminal.set(String(agent.terminalId), agent);
+    });
+    currentSessions.forEach(function(session) {
+      const runtime = bySession.get(session.id) ||
+        (session.terminalId && byTerminal.get(session.terminalId));
+      if (!runtime) return;
+      if (runtime.terminalId) session.terminalId = runtime.terminalId;
+      if (runtime.workspaceId && !session.workspaceId) session.workspaceId = runtime.workspaceId;
+      updateSessionStatus(session, normalizeStatus(runtime.state));
+    });
+  } catch (error) {
+    console.warn("runtime refresh failed:", error);
+  }
+}
+
+async function refreshCatalog() {
+  try {
+    const result = await window.orca.plugin.request("sessions.catalog", {
+      limit: shown,
+      days,
+      agent: agentFilter
+    });
+    if (!result.available) return;
+    const catalog = new Map(result.sessions.map(function(item) {
+      return [String(item.sessionId), item];
+    }));
+    currentSessions.forEach(function(session) {
+      const item = catalog.get(session.id);
+      if (!item) return;
+      if (item.title && (!session.title || session.title === session.firstMessage)) {
+        session.title = item.title;
+        const titleNode = itemNodes.get(statusKey(session))?.querySelector(".title");
+        if (titleNode) titleNode.textContent = session.title;
+      }
+      if (item.updatedAt) session.updatedAt = item.updatedAt;
+      if (item.messageCount != null) session.messageCount = item.messageCount;
+      if (item.cwd) session.cwd = item.cwd;
+      if (item.lastUserMessage) session.lastUserMessage = item.lastUserMessage;
+      if (item.lastMessage) session.lastMessage = item.lastMessage;
+      if (item.workspaceId) session.workspaceId = item.workspaceId;
+      session.running = Boolean(item.running);
+
+      const node = itemNodes.get(statusKey(session));
+      const itemElement = itemNodes.get(statusKey(session));
+      updatePreview(itemElement?.querySelector(".preview.user"), "User", session.lastUserMessage || session.firstMessage);
+      updatePreview(itemElement?.querySelector(".preview.assistant"), "AI", session.lastMessage);
+
+      const projectNode = node && node.querySelector(".project");
+      if (projectNode && session.cwd) projectNode.textContent = projectName(session.cwd);
+      const countNode = node && Array.from(node.querySelectorAll(".meta span")).find(function(span) {
+        return /msgs$/.test(span.textContent || "");
+      });
+      if (countNode && session.messageCount) countNode.textContent = session.messageCount + " msgs";
+      const timeNode = node && node.querySelector(".time");
+      if (timeNode) timeNode.textContent = ago(session.updatedAt || session.createdAt);
+    });
+  } catch (error) {
+    console.warn("catalog refresh failed:", error);
+  }
+}
+
+function scheduleChangeRefresh(delay) {
+  if (changeRefreshTimer) clearTimeout(changeRefreshTimer);
+  changeRefreshTimer = setTimeout(function() {
+    changeRefreshTimer = null;
+    refreshCatalog();
+  }, delay || 180);
+}
+
+async function load(options) {
+  if (loading) {
+    refreshQueued = true;
+    return;
+  }
+  loading = true;
+  const silent = options && options.silent;
+  const list = byId("list");
+  const scrollTop = list.scrollTop;
+  const hadContent = Boolean(list.firstElementChild);
+  const status = element("div", "status", silent && hadContent ? "Refreshing…" : "Loading…");
+  if (!silent || !hadContent) list.replaceChildren(status);
+  byId("more").disabled = true;
+  try {
+    const result = await window.orca.plugin.request("sessions.list", {
+      limit: shown,
+      days,
+      agent: agentFilter
+    });
+    statuses.clear();
+    currentSessions = result;
+    render(result);
+    list.scrollTop = scrollTop;
+    byId("more").disabled = result.length < shown;
+    byId("more").textContent = "Load 10 more";
+  } catch (error) {
+    console.error(error);
+    list.replaceChildren(emptyState("Refresh failed"));
+    byId("more").disabled = false;
+  } finally {
+    loading = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      setTimeout(function() { load({ silent: true }); }, 20);
+    }
+  }
+}
+
+function logSession(message, warning) {
+  const log = byId("sessionLog");
+  const row = element("div", warning ? "warning" : "");
+  row.appendChild(element("time", null, new Date().toLocaleTimeString("zh-CN", { hour12: false }) + " "));
+  row.appendChild(element("span", null, message));
+  log.appendChild(row);
+  while (log.childElementCount > 300) log.firstElementChild.remove();
+  log.scrollTop = log.scrollHeight;
+}
+
+window.orca.plugin.on("sessions.progress", function(event) {
+  logSession(event.message);
+});
+
+async function openSession(session, item) {
+  if (openingSession) {
+    logSession("[" + openingSession + "] 操作进行中，忽略单击 " + session.id);
+    return;
+  }
+  const traceId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
+  openingSession = traceId;
+  function report(message, warning) {
+    logSession("[" + traceId + "] " + message, warning);
+  }
+  item.classList.add("active");
+  try {
+    report("单击 → sessions.focus " + JSON.stringify({
+      agent: session.agent,
+      sessionId: session.id,
+      listedTerminalId: session.terminalId || null,
+      listedStatus: session.status
+    }));
+    const input = { id: session.id, agent: session.agent, traceId };
+    let result = await window.orca.plugin.request("sessions.focus", input);
+    report("sessions.focus 返回 " + JSON.stringify(result));
+    if (result.alreadyFocused) report("目标已是当前终端，未重复聚焦");
+    if (result.focusDeferred) report("已打开工作区；运行中的 Codex 请点击终端标签完成聚焦", true);
+
+    if (result.needsResume) {
+      report("未找到运行记录，等待确认恢复");
+      const dialog = byId("resumeDialog");
+      byId("resumeTitle").textContent = (session.title || session.id).slice(0, 80);
+      dialog.returnValue = "cancel";
+      dialog.showModal();
+      await new Promise(function(resolve) {
+        dialog.addEventListener("close", resolve, { once: true });
+      });
+      if (dialog.returnValue !== "resume") {
+        report("已取消恢复");
+        return;
+      }
+      report("用户确认恢复 → sessions.resume");
+      result = await window.orca.plugin.request("sessions.resume", {
+        id: session.id,
+        agent: session.agent,
+        confirmed: true,
+        traceId,
+        workspaceId: session.workspaceId,
+        cwd: session.cwd
+      });
+      report("sessions.resume 返回 " + JSON.stringify(result));
+    }
+
+    if (result.choices) {
+      const chooser = byId("terminalDialog");
+      const choices = byId("terminalChoices");
+      choices.replaceChildren();
+      result.choices.forEach(function(candidate) {
+        const button = element("button", "btn", [
+          candidate.workspace, candidate.title, candidate.state, candidate.terminalId
+        ].filter(Boolean).join(" · "));
+        button.style.cssText = "height:auto;white-space:normal;overflow-wrap:anywhere;display:block;text-align:left";
+        button.value = candidate.terminalId;
+        choices.appendChild(button);
+      });
+      chooser.returnValue = "";
+      chooser.showModal();
+      await new Promise(function(resolve) {
+        chooser.addEventListener("close", resolve, { once: true });
+      });
+      if (!chooser.returnValue) {
+        report("已取消终端选择");
+        return;
+      }
+      input.selectedTerminalId = chooser.returnValue;
+      report("重新核对所选终端 " + input.selectedTerminalId);
+      result = await window.orca.plugin.request("sessions.focus", input);
+    }
+
+    if (result.running && !result.ok) {
+      report("已运行，但找不到终端。请从 Orca 终端列表切换。", true);
+      return;
+    }
+    if (!result.ok) return;
+    await window.orca.plugin.request("sessions.markRead", {
+      id: session.id,
+      agent: session.agent
+    });
+    session.unread = false;
+    item.classList.remove("unread");
+    const pill = item.querySelector(".unread-pill");
+    if (pill) pill.remove();
+    report("已标记为已读，打开流程结束");
+  } catch (error) {
+    console.error(error);
+    report("操作失败：" + (error.message || error), true);
+  } finally {
+    openingSession = null;
+    setTimeout(function() { item.classList.remove("active"); }, 1200);
+  }
+}
+
+function selectChip(container, attribute, value) {
+  container.querySelectorAll(".chip").forEach(function(chip) {
+    chip.classList.toggle("on", chip.dataset[attribute] === String(value));
+  });
+}
+
+byId("range").addEventListener("click", function(event) {
+  const chip = event.target.closest(".chip");
+  if (!chip) return;
+  days = Number(chip.dataset.days) || 0;
+  selectChip(byId("range"), "days", days);
+  shown = 10;
+  load();
+});
+
+byId("agent").addEventListener("click", function(event) {
+  const chip = event.target.closest(".chip");
+  if (!chip) return;
+  agentFilter = chip.dataset.agent;
+  selectChip(byId("agent"), "agent", agentFilter);
+  shown = 10;
+  load();
+});
+
+byId("refresh").addEventListener("click", function() { load(); });
+byId("more").addEventListener("click", function() {
+  shown += 10;
+  load();
+});
+
+document.addEventListener("visibilitychange", function() {
+  if (!document.hidden) {
+    refreshRuntime();
+    refreshCatalog();
+  }
+});
+
+function setRefreshInterval(seconds) {
+  refreshInterval = seconds;
+  byId("refreshInterval").value = String(seconds);
+  byId("refreshInterval").title = "Refresh session data every " + seconds + " seconds";
+  if (refreshTimer) clearInterval(refreshTimer);
+  refreshTimer = setInterval(function() {
+    if (!document.hidden) refreshCatalog();
+  }, seconds * 1000);
+}
+
+byId("refreshInterval").addEventListener("change", function(event) {
+  setRefreshInterval(Number(event.target.value) || 5);
+});
+
+(async function subscribeAgentEvents() {
+  try {
+    await window.orca.host.call("events.subscribe", { event: "agent.status.changed" });
+    if (typeof window.orca.on === "function") {
+      window.orca.on("agent.status.changed", function(payload) {
+        if (!document.hidden) applyAgentStatus(payload);
+      });
+    }
+  } catch (error) {
+    byId("live").classList.add("off");
+    console.warn("agent status subscription unavailable:", error);
+  }
+})();
+
+window.orca.plugin.on("sessions.runtime", function(payload) {
+  if (!document.hidden) applyAgentStatus(payload);
+});
+
+load();
+setRefreshInterval(refreshInterval);

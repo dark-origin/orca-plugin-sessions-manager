@@ -1,0 +1,78 @@
+import fs from "node:fs";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { norm } from "./status.js";
+
+const runOrcaCli = promisify(execFile);
+
+function orcaCliPath() {
+  const localAppData = process.env.LOCALAPPDATA;
+  if (!localAppData) return "orca";
+  return localAppData + "\\Programs\\orca\\resources\\bin\\orca.exe";
+}
+
+export function resolveMovedCwd(cwd, workspaces) {
+  if (!cwd) return cwd;
+  const oldName = path.basename(cwd).toLowerCase();
+  const candidates = workspaces.filter(workspace =>
+    workspace.path && fs.existsSync(workspace.path) &&
+    path.basename(workspace.path).toLowerCase() === oldName
+  );
+  if (candidates.length === 1) return candidates[0].path;
+
+  const oldSegments = norm(cwd).split("/").filter(Boolean);
+  let best = null;
+  let bestScore = 0;
+  let ties = 0;
+  for (const workspace of workspaces) {
+    if (!workspace.path || !fs.existsSync(workspace.path)) continue;
+    const newSegments = norm(workspace.path).split("/").filter(Boolean);
+    let score = 0;
+    while (score < oldSegments.length && score < newSegments.length &&
+      oldSegments[oldSegments.length - 1 - score] === newSegments[newSegments.length - 1 - score]) {
+      score++;
+    }
+    if (score > bestScore) {
+      best = workspace;
+      bestScore = score;
+      ties = 1;
+    } else if (score === bestScore) {
+      ties++;
+    }
+  }
+  return bestScore > 0 && ties === 1 ? best.path : cwd;
+}
+
+function collectTerminalPanes(value, output = []) {
+  if (!value || typeof value !== "object") return output;
+  if (value.type === "terminal" && value.handle) output.push(value);
+  for (const child of [value.panes, ...(value.tabs || [])]) {
+    collectTerminalPanes(child, output);
+  }
+  return output;
+}
+
+export function isActiveTerminalPane(layout, terminalId) {
+  const root = layout?.root;
+  if (root?.type !== "group" || !Array.isArray(root.tabs)) return false;
+  const tab = root.tabs.find(item => item.tabId === root.activeTabId);
+  if (!tab) return false;
+  const pane = collectTerminalPanes(tab.panes).find(item => item.handle === terminalId);
+  return Boolean(pane && (pane.active === true || tab.activeLeafId === pane.leafId));
+}
+
+export async function readTerminalLayout(workspaceId, report) {
+  try {
+    const { stdout } = await runOrcaCli(orcaCliPath(), [
+      "terminal", "list", "--worktree", workspaceId,
+      "--include-visual-layouts", "--json"
+    ], { windowsHide: true, timeout: 5000 });
+    const parsed = JSON.parse(stdout);
+    return parsed?.result?.visualLayouts?.find(layout => layout.worktreeId === workspaceId) ||
+      parsed?.result?.visualLayouts?.[0] || null;
+  } catch (error) {
+    report("terminal visual layout 读取失败", { workspaceId, error: error.message });
+    return null;
+  }
+}
