@@ -100,12 +100,10 @@ body {
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
 .preview.user {
-  -webkit-line-clamp: 2;
   border-left-color: color-mix(in srgb, var(--accent) 65%, transparent);
   background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
 .preview.assistant {
-  -webkit-line-clamp: 2;
   border-left-color: color-mix(in srgb, #22c55e 60%, transparent);
   background: color-mix(in srgb, #22c55e 6%, transparent);
   color: color-mix(in srgb, var(--fg) 84%, transparent);
