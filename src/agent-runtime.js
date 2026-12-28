@@ -435,7 +435,7 @@ export function createAgentRuntime(orca) {
       } catch (error) {
         orca.log("codex resumed agent lookup failed: " + error.message);
       }
-      await focusSession({
+      const focus = await focusSession({
         agent: "codex",
         workspaceId,
         terminalId: result.terminalId,
@@ -443,7 +443,7 @@ export function createAgentRuntime(orca) {
         state: resumedAgent?.state || "working",
         workspace: ws.workspaces.find(workspace => workspace.id === workspaceId)
       }, report);
-      return { ok: true, terminalId: result.terminalId, started: result.started };
+      return { ...focus, started: result.started };
     }
 
     if (input.agent === "rpi") {

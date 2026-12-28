@@ -41,6 +41,8 @@ function createSessionCursor() {
     lastMessage: null,
     lastUser: null,
     messageCount: 0,
+    replyCount: 0,
+    lastReplyAt: null,
     lastTs: null,
     lastUserTs: null,
     lastAssistantTs: null,
@@ -99,6 +101,8 @@ function resetRpiCursor(cursor) {
   cursor.lastMessage = null;
   cursor.lastUser = null;
   cursor.messageCount = 0;
+  cursor.replyCount = 0;
+  cursor.lastReplyAt = null;
   cursor.lastTs = null;
   cursor.lastUserTs = null;
   cursor.lastAssistantTs = null;
@@ -136,6 +140,10 @@ function processRpiLine(cursor, line) {
   if (event.message.role === "assistant" && content.length > 0) {
     cursor.lastMessage = content.slice(0, 300);
     cursor.lastAssistantTs = eventTimestamp(event.timestamp);
+    if (content.trim()) {
+      cursor.replyCount++;
+      cursor.lastReplyAt = cursor.lastAssistantTs;
+    }
   }
   if (event.timestamp) cursor.lastTs = event.timestamp;
 }
@@ -157,6 +165,8 @@ function rpiSessionFromCursor(cursor, stat) {
     messageCount: cursor.messageCount,
     running: false,
     source: "rpi",
+    replyCount: cursor.replyCount,
+    lastReplyAt: cursor.lastReplyAt,
     firstMessage: cursor.firstUser,
     lastMessage: cursor.lastMessage,
     lastUserMessage: cursor.lastUser,
@@ -172,6 +182,8 @@ function resetCodexCursor(cursor) {
   cursor.lastMessage = null;
   cursor.lastUser = null;
   cursor.messageCount = 0;
+  cursor.replyCount = 0;
+  cursor.lastReplyAt = null;
   cursor.lastTs = null;
   cursor.lastUserTs = null;
   cursor.lastAssistantTs = null;
@@ -207,6 +219,10 @@ function processCodexLine(cursor, line) {
   if (item.role === "assistant" && text.length > 0) {
     cursor.lastMessage = text.slice(0, 300);
     cursor.lastAssistantTs = eventTimestamp(event.timestamp);
+    if (text.trim() && (!item.phase || item.phase === "final_answer")) {
+      cursor.replyCount++;
+      cursor.lastReplyAt = cursor.lastAssistantTs;
+    }
   }
   if (event.timestamp) cursor.lastTs = new Date(event.timestamp).getTime();
 }
@@ -226,6 +242,8 @@ function codexSessionFromCursor(cursor, stat) {
     messageCount: cursor.messageCount,
     running: false,
     source: "codex",
+    replyCount: cursor.replyCount,
+    lastReplyAt: cursor.lastReplyAt,
     firstMessage: cursor.firstUser,
     lastMessage: cursor.lastMessage,
     lastUserMessage: cursor.lastUser,

@@ -91,16 +91,19 @@ async function mergeOrcaHistory(orca, sessions) {
 
 async function readStoredSessionState(orca, session) {
   const keyPrefix = session.agent + ":" + session.id;
-  const [readValue, terminalValue, override] = await Promise.all([
+  const [read, terminal, status] = await Promise.allSettled([
     orca.storage.get("read:" + keyPrefix),
     orca.storage.get("term:" + keyPrefix),
     orca.storage.get("status:" + keyPrefix)
   ]);
+  const readValue = read.value;
   const readAt = Number(readValue) || 0;
-  const updatedAt = session.updatedAt || session.createdAt || 0;
-  session.unread = updatedAt > readAt;
+  const legacyCount = session.lastReplyAt && session.lastReplyAt <= readAt ? session.replyCount : 0;
+  session.readReplyCount = Number.isSafeInteger(readValue?.replyCount) ? readValue.replyCount : legacyCount;
+  if (read.status === "rejected") session.readReplyCount = null;
+  const terminalValue = terminal.value;
   session.terminalId = typeof terminalValue === "string" && terminalValue ? terminalValue : null;
-  const storedStatus = override ? normalizeRuntimeStatus(override) : null;
+  const storedStatus = status.value ? normalizeRuntimeStatus(status.value) : null;
   session.status = storedStatus === "working" ? null : storedStatus;
 }
 
@@ -122,6 +125,8 @@ function applyRuntimeStatus(sessions, runningAgents, agentRuntime) {
       session.workspaceId = runningAgent.workspaceId;
     }
     session.status = agentRuntime.resolveTerminalState(runningAgent) || session.status || "done";
+    session.unread = session.status === "done" && session.readReplyCount !== null &&
+      session.replyCount > session.readReplyCount;
   }
 }
 
@@ -168,13 +173,7 @@ export default function activate(orca) {
       orca.log("agents list for status failed: " + error.message);
     }
 
-    await Promise.all(sessions.map(async session => {
-      try {
-        await readStoredSessionState(orca, session);
-      } catch {
-        session.unread = true;
-      }
-    }));
+    await Promise.all(sessions.map(session => readStoredSessionState(orca, session)));
     applyRuntimeStatus(sessions, runningAgents, agentRuntime);
 
     return sortByUpdated(sessions)
@@ -200,13 +199,7 @@ export default function activate(orca) {
     } catch (error) {
       orca.log("catalog runtime status failed: " + error.message);
     }
-    await Promise.all(sessions.map(async session => {
-      try {
-        await readStoredSessionState(orca, session);
-      } catch {
-        session.unread = true;
-      }
-    }));
+    await Promise.all(sessions.map(session => readStoredSessionState(orca, session)));
     applyRuntimeStatus(sessions, runningAgents, agentRuntime);
     return {
       available: true,
@@ -247,8 +240,15 @@ export default function activate(orca) {
 
   orca.panels.handle("sessions.markRead", async input => {
     assertSessionRef(input);
-    await orca.storage.set("read:" + input.agent + ":" + input.id, String(Date.now()));
-    return { ok: true };
+    if (!Number.isSafeInteger(input.replyCount) || input.replyCount < 1) {
+      throw new Error("无效的回复序号");
+    }
+    const key = "read:" + input.agent + ":" + input.id;
+    const stored = await orca.storage.get(key);
+    const previous = Number.isSafeInteger(stored?.replyCount) ? stored.replyCount : 0;
+    const replyCount = Math.max(previous, input.replyCount);
+    if (replyCount > previous) await orca.storage.set(key, { replyCount });
+    return { ok: true, replyCount };
   });
 
   orca.panels.handle("sessions.focus", (input, context) =>
