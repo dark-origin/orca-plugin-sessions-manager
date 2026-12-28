@@ -18,6 +18,7 @@
         <option value="30">30s</option>
       </select>
       <button class="btn" id="refresh" title="Refresh">&#10227;</button>
+      <button class="btn" id="notifySettings" title="任务完成通知设置" aria-label="任务完成通知设置">&#128276;</button>
     </div>
 
     <button class="filter-toggle" id="filterToggle" aria-expanded="false" aria-controls="filters">
@@ -74,6 +75,34 @@
     <form method="dialog">
       <button class="btn" value="cancel" autofocus>取消</button>
       <button class="btn" value="resume">恢复会话</button>
+    </form>
+  </dialog>
+
+  <dialog id="notifyDialog" aria-labelledby="notifyHeading">
+    <h3 id="notifyHeading">任务完成通知</h3>
+    <p class="notify-hint">任务完成且处于未读状态时播放提示音，并发送消息到飞书群。</p>
+    <div class="notify-form">
+      <label class="notify-row">
+        <span>启用通知</span>
+        <input type="checkbox" id="notifyEnabled" />
+      </label>
+      <label class="notify-row">
+        <span>提示音音量 <strong id="notifyVolumeValue">70%</strong></span>
+        <input type="range" id="notifyVolume" min="0" max="100" step="5" value="70" />
+      </label>
+      <label class="notify-field">
+        <span>飞书 Webhook</span>
+        <input type="url" id="notifyWebhook" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+      </label>
+      <div class="notify-actions">
+        <button class="btn" type="button" id="notifyTestSound">测试提示音</button>
+        <button class="btn" type="button" id="notifyTest">测试发送</button>
+        <span class="notify-status" id="notifyStatus" role="status"></span>
+      </div>
+    </div>
+    <form method="dialog">
+      <button class="btn" value="cancel">取消</button>
+      <button class="btn" type="button" id="notifySave">保存</button>
     </form>
   </dialog>
 </body>

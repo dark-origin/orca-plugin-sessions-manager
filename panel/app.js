@@ -19,15 +19,73 @@ let currentSessions = [];
 const itemNodes = new Map();
 const SESSION_GROUPS = ["unread", "working", "waiting", "done", "failed"];
 const groupHeadings = new Map();
+const collapsedGroups = new Set();
 let pendingReadKey = "";
 let readGroupTimer = null;
 let currentTerminal = null;
 let currentTerminalKey = "";
 let currentTerminalLoading = false;
 let currentTerminalQueued = false;
+let audioContext = null;
+let notifySettings = { enabled: true, volume: 0.7, webhookUrl: "" };
 
 function byId(id) {
   return document.getElementById(id);
+}
+
+function ensureAudioContext() {
+  if (audioContext) return audioContext;
+  const AudioCtor = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtor) return null;
+  try {
+    audioContext = new AudioCtor();
+  } catch (error) {
+    console.warn("audio context unavailable:", error);
+    audioContext = null;
+  }
+  return audioContext;
+}
+
+function unlockAudio() {
+  const context = ensureAudioContext();
+  if (context && context.state === "suspended") {
+    context.resume().catch(function(error) {
+      console.warn("audio resume failed:", error);
+    });
+  }
+}
+
+function playCompletionTone(volume) {
+  const numeric = Number(volume);
+  const level = Number.isFinite(numeric) ? Math.min(1, Math.max(0, numeric)) : 0.7;
+  if (level <= 0) return;
+  const context = ensureAudioContext();
+  if (!context) return;
+  const play = function() {
+    const start = context.currentTime + 0.02;
+    const notes = [880, 1174.66];
+    notes.forEach(function(frequency, index) {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const at = start + index * 0.16;
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(frequency, at);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, level * 0.25), at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.28);
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start(at);
+      oscillator.stop(at + 0.3);
+    });
+  };
+  if (context.state === "suspended") {
+    context.resume().then(play).catch(function(error) {
+      console.warn("completion tone failed:", error);
+    });
+  } else {
+    play();
+  }
 }
 
 function ago(timestamp) {
@@ -570,15 +628,54 @@ function sessionGroup(session) {
   return session.unread ? "unread" : session.status;
 }
 
+function sessionDisplayGroup(session) {
+  const key = statusKey(session);
+  return key === pendingReadKey && session.status === "done" ? "unread" : sessionGroup(session);
+}
+
+function groupLabel(group) {
+  return group === "unread" ? "未读" : detailStatusLabel(group);
+}
+
+function toggleGroup(group) {
+  if (collapsedGroups.has(group)) {
+    collapsedGroups.delete(group);
+  } else {
+    collapsedGroups.add(group);
+    if (expandedKey) {
+      const session = currentSessions.find(function(entry) {
+        return statusKey(entry) === expandedKey;
+      });
+      if (session && sessionDisplayGroup(session) === group) collapseSessionDetail();
+    }
+  }
+  layoutSessionGroups(currentSessions);
+}
+
 function groupHeading(group, count) {
   let heading = groupHeadings.get(group);
   if (!heading) {
     heading = element("h2", "session-group " + group);
-    heading.appendChild(element("span", null, group === "unread" ? "未读" : detailStatusLabel(group)));
-    heading.appendChild(element("span", "group-count"));
+    const toggle = element("button", "group-toggle");
+    toggle.type = "button";
+    toggle.appendChild(element("span", "group-chevron", "›"));
+    toggle.appendChild(element("span", "group-name", groupLabel(group)));
+    toggle.appendChild(element("span", "group-count"));
+    toggle.addEventListener("click", function(event) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleGroup(group);
+    });
+    heading.appendChild(toggle);
     groupHeadings.set(group, heading);
   }
-  setText(heading.lastElementChild, String(count));
+  const toggle = heading.querySelector(".group-toggle");
+  const collapsed = collapsedGroups.has(group);
+  const label = groupLabel(group);
+  toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  toggle.setAttribute("aria-label", (collapsed ? "展开" : "折叠") + label + "分组");
+  toggle.title = (collapsed ? "展开" : "折叠") + label + "分组";
+  setText(heading.querySelector(".group-count"), String(count));
   return heading;
 }
 
@@ -587,8 +684,17 @@ function layoutSessionGroups(sessions) {
   const groups = new Map(SESSION_GROUPS.map(group => [group, []]));
   for (const session of sessions) {
     const key = statusKey(session);
-    const group = key === pendingReadKey && session.status === "done" ? "unread" : sessionGroup(session);
+    const group = sessionDisplayGroup(session);
     groups.get(group).push(key);
+  }
+
+  if (expandedKey) {
+    const expandedSession = sessions.find(function(entry) {
+      return statusKey(entry) === expandedKey;
+    });
+    if (!expandedSession || collapsedGroups.has(sessionDisplayGroup(expandedSession))) {
+      collapseSessionDetail();
+    }
   }
 
   let anchor = list.firstElementChild;
@@ -601,6 +707,7 @@ function layoutSessionGroups(sessions) {
   for (const [group, keys] of groups) {
     if (!keys.length) continue;
     place(groupHeading(group, keys.length));
+    if (collapsedGroups.has(group)) continue;
     for (const key of keys) {
       place(itemNodes.get(key));
       if (key === expandedKey && detail) place(detail);
@@ -1076,6 +1183,105 @@ async function markSessionRead(session, deferMove) {
   }
 }
 
+function formatNotifyVolume(value) {
+  const numeric = Number(value);
+  const percent = Number.isFinite(numeric) ? Math.round(Math.min(1, Math.max(0, numeric)) * 100) : 70;
+  return percent + "%";
+}
+
+function syncNotifyDialog(settings) {
+  const enabled = byId("notifyEnabled");
+  const volume = byId("notifyVolume");
+  const webhook = byId("notifyWebhook");
+  const level = Number.isFinite(Number(settings.volume)) ? Number(settings.volume) : 0.7;
+  if (enabled) enabled.checked = settings.enabled !== false;
+  if (volume) volume.value = String(Math.round(level * 100));
+  if (webhook) webhook.value = settings.webhookUrl || "";
+  byId("notifyVolumeValue").textContent = formatNotifyVolume(level);
+}
+
+function setNotifyStatus(message, warning) {
+  const node = byId("notifyStatus");
+  if (!node) return;
+  node.textContent = message || "";
+  node.classList.toggle("warning", warning === true);
+}
+
+async function loadNotifySettings() {
+  try {
+    const result = await window.orca.plugin.request("notifications.get");
+    if (result && typeof result === "object") {
+      notifySettings = {
+        enabled: result.enabled !== false,
+        volume: Number.isFinite(Number(result.volume)) ? Number(result.volume) : 0.7,
+        webhookUrl: typeof result.webhookUrl === "string" ? result.webhookUrl : ""
+      };
+    }
+  } catch (error) {
+    console.warn("notify settings load failed:", error);
+  }
+  return notifySettings;
+}
+
+async function openNotifyDialog() {
+  setNotifyStatus("", false);
+  await loadNotifySettings();
+  syncNotifyDialog(notifySettings);
+  const dialog = byId("notifyDialog");
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+}
+
+byId("notifySettings").addEventListener("click", function() {
+  openNotifyDialog();
+});
+
+byId("notifyVolume").addEventListener("input", function(event) {
+  byId("notifyVolumeValue").textContent = formatNotifyVolume(Number(event.target.value) / 100);
+});
+
+byId("notifyTestSound").addEventListener("click", function() {
+  playCompletionTone(Number(byId("notifyVolume").value) / 100);
+  setNotifyStatus("已播放测试提示音", false);
+});
+
+byId("notifyTest").addEventListener("click", async function() {
+  const webhook = byId("notifyWebhook").value.trim();
+  setNotifyStatus("正在发送测试消息…", false);
+  try {
+    await window.orca.plugin.request("notifications.test", { webhookUrl: webhook });
+    setNotifyStatus("测试消息已发送", false);
+  } catch (error) {
+    setNotifyStatus(error.message || "测试发送失败", true);
+  }
+});
+
+byId("notifySave").addEventListener("click", async function() {
+  const payload = {
+    enabled: byId("notifyEnabled").checked,
+    volume: Number(byId("notifyVolume").value) / 100,
+    webhookUrl: byId("notifyWebhook").value.trim()
+  };
+  setNotifyStatus("正在保存…", false);
+  try {
+    const saved = await window.orca.plugin.request("notifications.save", payload);
+    if (saved && typeof saved === "object") notifySettings = saved;
+    logSession("通知设置已保存");
+    byId("notifyDialog").close();
+  } catch (error) {
+    setNotifyStatus(error.message || "保存失败", true);
+  }
+});
+
+window.orca.plugin.on("notifications.alert", function(payload) {
+  const volume = payload?.volume != null ? payload.volume : notifySettings.volume;
+  playCompletionTone(volume);
+});
+
+window.orca.plugin.on("notifications.error", function(payload) {
+  if (payload?.message) logSession(payload.message, true);
+});
+
 async function openSession(session, item) {
   if (openingSession) {
     logSession("[" + openingSession + "] 操作进行中，忽略单击 " + session.id);
@@ -1247,6 +1453,10 @@ byId("agent").addEventListener("click", function(event) {
 
 byId("refresh").addEventListener("click", function() { load(); });
 
+["click", "keydown", "pointerdown", "touchstart"].forEach(function(type) {
+  document.addEventListener(type, unlockAudio, { capture: true, passive: true });
+});
+
 document.addEventListener("visibilitychange", function() {
   if (!document.hidden) {
     refreshRuntime();
@@ -1295,6 +1505,7 @@ window.orca.plugin.on("sessions.runtime", function(payload) {
 });
 
 updateFilterSummary();
+loadNotifySettings();
 load();
 setRefreshInterval(refreshInterval);
 refreshCurrentTerminal();

@@ -3,12 +3,17 @@ import { scanCodexSessions, scanRpiSessions } from "./src/session-catalog.js";
 import { normalizeRuntimeStatus } from "./src/status.js";
 import { resolveMovedCwd } from "./src/workspace-paths.js";
 import { watchSessionFiles } from "./src/session-watcher.js";
+import { createNotificationService } from "./src/notification-service.js";
 
 const AGENT_FILTERS = new Set(["all", "codex", "rpi"]);
 const SESSION_AGENTS = new Set(["codex", "rpi"]);
 const MAX_LIMIT = 1000;
+const BACKGROUND_NOTIFY_INTERVAL_MS = 10000;
 const workerDisposables = [];
 let closeSessionWatcher = null;
+let notificationService = null;
+let backgroundNotifyTimer = null;
+let backgroundNotifyRunning = false;
 
 function parseListQuery(input) {
   const limitValue = Number(input?.limit ?? MAX_LIMIT);
@@ -89,9 +94,12 @@ async function readStoredSessionState(orca, session) {
     orca.storage.get("status:" + keyPrefix)
   ]);
   const readValue = read.value;
-  const readAt = Number(readValue) || 0;
-  const legacyCount = session.lastReplyAt && session.lastReplyAt <= readAt ? session.replyCount : 0;
-  session.readReplyCount = Number.isSafeInteger(readValue?.replyCount) ? readValue.replyCount : legacyCount;
+  const legacyReadAt = Number.isFinite(Number(readValue)) ? Number(readValue) : 0;
+  const legacyCount = legacyReadAt && session.lastReplyAt &&
+    session.lastReplyAt <= legacyReadAt ? session.replyCount : 0;
+  session.readReplyCount = Number.isSafeInteger(readValue?.replyCount)
+    ? readValue.replyCount
+    : legacyCount;
   if (read.status === "rejected") session.readReplyCount = null;
   const terminalValue = terminal.value;
   session.terminalId = typeof terminalValue === "string" && terminalValue ? terminalValue : null;
@@ -130,6 +138,7 @@ function agentMatchesSession(agent, session) {
 export default function activate(orca) {
   orca.log("RPI Sessions plugin activated");
   const agentRuntime = createAgentRuntime(orca);
+  notificationService = createNotificationService(orca);
   closeSessionWatcher = watchSessionFiles(payload => {
     orca.panels.post("sessions.changed", payload);
   }, 30000);
@@ -182,7 +191,9 @@ export default function activate(orca) {
       runningAgentsIncomplete
     );
 
-    return sortByUpdated(sessions).slice(0, query.limit);
+    const sorted = sortByUpdated(sessions).slice(0, query.limit);
+    notificationService.scheduleCheck(sorted);
+    return sorted;
   });
 
   orca.panels.handle("sessions.catalog", async input => {
@@ -220,11 +231,13 @@ export default function activate(orca) {
       workspacesTruncated,
       runningAgentsIncomplete
     );
-    return {
-      available: true,
-      sessions: sortByUpdated(sessions).slice(0, query.limit)
-    };
+    const sorted = sortByUpdated(sessions).slice(0, query.limit);
+    notificationService.scheduleCheck(sorted);
+    return { available: true, sessions: sorted };
   });
+
+  orca.panels.handle("notifications.get", () => notificationService.getSettings());
+  orca.panels.handle("notifications.test", input => notificationService.testWebhook(input));
 
   orca.panels.handle("sessions.runtime", async () => {
     const inventory = await orca.host.call("workspace.list");
@@ -285,6 +298,69 @@ export default function activate(orca) {
     return "Refreshed";
   }));
 
+  async function scanNotificationSessions() {
+    if (backgroundNotifyRunning) return;
+    backgroundNotifyRunning = true;
+    try {
+      const sessions = await scanSessions("all", MAX_LIMIT, 0);
+      let workspaces = [];
+      let workspacesTruncated = false;
+      let runningAgents = [];
+      let runningAgentsIncomplete = false;
+      try {
+        const workspaceResult = await orca.host.call("workspace.list");
+        workspaces = workspaceResult?.workspaces || [];
+        workspacesTruncated = workspaceResult?.truncated === true;
+        const agentResult = await agentRuntime.listAllAgents(workspaces);
+        runningAgents = agentResult.agents;
+        runningAgentsIncomplete = agentResult.incomplete;
+        for (const session of sessions) {
+          session.cwd = resolveMovedCwd(session.cwd, workspaces);
+        }
+      } catch (error) {
+        orca.log("background notification runtime failed: " + error.message);
+      }
+      await Promise.all(sessions.map(session => readStoredSessionState(orca, session)));
+      applyRuntimeStatus(sessions, runningAgents, agentRuntime);
+      await agentRuntime.applyTerminalClosure(
+        sessions,
+        workspaces,
+        runningAgents,
+        workspacesTruncated,
+        runningAgentsIncomplete
+      );
+      await notificationService.scheduleCheck(sortByUpdated(sessions).slice(0, MAX_LIMIT));
+    } catch (error) {
+      orca.log("background notification scan failed: " + error.message);
+    } finally {
+      backgroundNotifyRunning = false;
+    }
+  }
+
+  async function syncStatusBar() {
+    try {
+      const settings = await notificationService.getSettings();
+      const enabled = settings.enabled && (settings.volume > 0 || Boolean(settings.webhookUrl));
+      await orca.host.call("statusBar.update", {
+        id: "rpi-sessions-notify",
+        tone: enabled ? "accent" : "neutral",
+        tooltip: enabled ? "RPI Sessions 任务完成提醒已启用" : "RPI Sessions 任务完成提醒已关闭"
+      });
+    } catch (error) {
+      orca.log("status bar update failed: " + error.message);
+    }
+  }
+
+  orca.panels.handle("notifications.save", async input => {
+    const saved = await notificationService.saveSettings(input);
+    syncStatusBar();
+    return saved;
+  });
+
+  syncStatusBar();
+  scanNotificationSessions();
+  backgroundNotifyTimer = setInterval(scanNotificationSessions, BACKGROUND_NOTIFY_INTERVAL_MS);
+
   workerDisposables.push(orca.events.on("agent.status.changed", payload => {
     orca.panels.post("sessions.runtime", payload);
   }));
@@ -303,5 +379,13 @@ export function deactivate() {
   if (closeSessionWatcher) {
     closeSessionWatcher();
     closeSessionWatcher = null;
+  }
+  if (notificationService) {
+    notificationService.dispose();
+    notificationService = null;
+  }
+  if (backgroundNotifyTimer) {
+    clearInterval(backgroundNotifyTimer);
+    backgroundNotifyTimer = null;
   }
 }

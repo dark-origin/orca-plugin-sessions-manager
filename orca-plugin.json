@@ -23,6 +23,14 @@
         "title": "Refresh RPI Sessions"
       }
     ],
+    "statusBarItems": [
+      {
+        "id": "rpi-sessions-notify",
+        "icon": "bell",
+        "tooltip": "RPI Sessions 通知已启用",
+        "command": "rpi-sessions.refresh"
+      }
+    ],
     "events": [
       {
         "on": "agent.status.changed"
