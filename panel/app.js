@@ -21,6 +21,10 @@ const SESSION_GROUPS = ["unread", "working", "waiting", "done", "failed"];
 const groupHeadings = new Map();
 let pendingReadKey = "";
 let readGroupTimer = null;
+let currentTerminal = null;
+let currentTerminalKey = "";
+let currentTerminalLoading = false;
+let currentTerminalQueued = false;
 
 function byId(id) {
   return document.getElementById(id);
@@ -98,6 +102,91 @@ function statusKey(session) {
 
 function sessionName(session) {
   return session.title || session.id.slice(0, 8);
+}
+
+function terminalSessionKey(current) {
+  if (!current) return "";
+  const exactKey = current.agent && current.sessionId
+    ? current.agent + ":" + current.sessionId
+    : "";
+  if (exactKey && currentSessions.some(function(session) {
+    return statusKey(session) === exactKey;
+  })) return exactKey;
+  const terminalId = String(current.terminalId || "");
+  if (terminalId) {
+    const byTerminal = currentSessions.find(function(session) {
+      return session.terminalId && String(session.terminalId) === terminalId;
+    });
+    if (byTerminal) return statusKey(byTerminal);
+  }
+  if (current.agent === "rpi") {
+    const titleId = /^rpi\s+([a-zA-Z0-9_-]{8,})/i.exec(
+      String(current.title || "").trim().replace(/^[^\p{L}\p{N}]+/u, "")
+    );
+    const id = String(current.sessionId || (titleId ? titleId[1] : ""));
+    const byPrefix = id ? currentSessions.find(function(session) {
+      return session.agent === "rpi" && (session.id === id ||
+        (session.id.length >= 8 && session.id.startsWith(id)) ||
+        (id.length >= 8 && id.startsWith(session.id)));
+    }) : null;
+    if (byPrefix) return statusKey(byPrefix);
+  }
+  return exactKey;
+}
+
+function applyCurrentTerminal(current) {
+  currentTerminal = current || null;
+  const key = terminalSessionKey(currentTerminal);
+  if (key !== currentTerminalKey) {
+    currentTerminalKey = key;
+    syncCurrentHighlight();
+  }
+}
+
+function syncCurrentHighlight() {
+  itemNodes.forEach(function(node, key) {
+    const isCurrent = Boolean(currentTerminalKey) && key === currentTerminalKey;
+    node.classList.toggle("current", isCurrent);
+    if (isCurrent) node.setAttribute("aria-current", "true");
+    else node.removeAttribute("aria-current");
+  });
+}
+
+function reconcileCurrentTerminal() {
+  if (!currentTerminal) return;
+  const key = terminalSessionKey(currentTerminal);
+  if (key === currentTerminalKey) return;
+  currentTerminalKey = key;
+  syncCurrentHighlight();
+}
+
+async function refreshCurrentTerminal() {
+  if (currentTerminalLoading) {
+    currentTerminalQueued = true;
+    return;
+  }
+  currentTerminalLoading = true;
+  try {
+    const result = await window.orca.plugin.request("sessions.currentTerminal");
+    if (!result || typeof result !== "object") return;
+    applyCurrentTerminal(result.current || null);
+  } catch (error) {
+    console.warn("current terminal refresh failed:", error);
+  } finally {
+    currentTerminalLoading = false;
+    if (currentTerminalQueued) {
+      currentTerminalQueued = false;
+      setTimeout(refreshCurrentTerminal, 100);
+    }
+  }
+}
+
+function updateTerminalClosedTitle(node, session) {
+  if (!node) return;
+  const closed = session.terminalClosed === true;
+  node.classList.toggle("terminal-closed", closed);
+  if (closed) node.title = "该会话对应的终端已关闭";
+  else node.removeAttribute("title");
 }
 
 function currentSessionInput(session, traceId) {
@@ -193,7 +282,9 @@ function sessionDetailBody(session) {
   logo.className = "detail-logo";
   logo.src = session.agent === "rpi" ? "logos/rpi.svg" : "logos/codex.svg";
   const heading = element("div", "detail-heading");
-  heading.appendChild(element("div", "detail-title", sessionName(session)));
+  const title = element("div", "detail-title", sessionName(session));
+  updateTerminalClosedTitle(title, session);
+  heading.appendChild(title);
   const status = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
   const chip = element("span", "detail-state " + status, detailStatusLabel(status));
   heading.appendChild(chip);
@@ -282,7 +373,11 @@ function syncSessionDetail(session) {
     if (chip.className !== className) chip.className = className;
     setText(chip, detailStatusLabel(status));
   }
-  setText(detail.querySelector(".detail-title"), sessionName(session));
+  const title = detail.querySelector(".detail-title");
+  if (title) {
+    setText(title, sessionName(session));
+    updateTerminalClosedTitle(title, session);
+  }
 
   const rows = sessionInfoRows(session);
   detail.querySelectorAll(".detail-value").forEach(function(node, index) {
@@ -316,7 +411,9 @@ function sessionItem(session) {
   const heading = element("div", "heading");
   const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
   heading.appendChild(element("span", "state " + state, statusLabel(state)));
-  heading.appendChild(element("div", "title", session.title || session.id.slice(0, 8)));
+  const title = element("div", "title", sessionName(session));
+  updateTerminalClosedTitle(title, session);
+  heading.appendChild(title);
   heading.appendChild(element("span", "chevron", "›"));
   main.appendChild(heading);
   appendPreview(main, "user", session.lastUserMessage || session.firstMessage, session.title);
@@ -525,6 +622,7 @@ function applySessions(sessions, retainNodes) {
     }
     updateSessionItem(session);
   });
+  reconcileCurrentTerminal();
   layoutSessionGroups(sessions);
 
   if (expandedKey) {
@@ -565,8 +663,13 @@ function mergeReadState(session, snapshot, previous = session) {
 }
 
 function updateSessionItem(session) {
-  const node = itemNodes.get(statusKey(session));
+  const key = statusKey(session);
+  const node = itemNodes.get(key);
   if (!node) return;
+  const isCurrent = Boolean(currentTerminalKey) && key === currentTerminalKey;
+  node.classList.toggle("current", isCurrent);
+  if (isCurrent) node.setAttribute("aria-current", "true");
+  else node.removeAttribute("aria-current");
   updateUnreadBadge(session, node);
   const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
   const stateNode = node.querySelector(".state");
@@ -576,7 +679,10 @@ function updateSessionItem(session) {
     setText(stateNode, statusLabel(state));
   }
   const titleNode = node.querySelector(".title");
-  if (titleNode) setText(titleNode, session.title || session.id.slice(0, 8));
+  if (titleNode) {
+    setText(titleNode, sessionName(session));
+    updateTerminalClosedTitle(titleNode, session);
+  }
   updatePreview(node.querySelector(".preview.user"), session.lastUserMessage || session.firstMessage);
   const projectNode = node.querySelector(".project");
   if (projectNode && session.cwd) setText(projectNode, projectName(session.cwd));
@@ -689,6 +795,7 @@ async function refreshRuntime() {
       if (updateSessionStatus(session, normalizeStatus(runtime.state))) groupChanged = true;
     });
     if (groupChanged) refreshSessionGroups();
+    reconcileCurrentTerminal();
   } catch (error) {
     console.warn("runtime refresh failed:", error);
   } finally {
@@ -754,6 +861,7 @@ async function refreshCatalog() {
       session.cwd = item.cwd || session.cwd || "";
       session.workspaceId = item.workspaceId || session.workspaceId || null;
       session.terminalId = item.terminalId || session.terminalId || null;
+      session.terminalClosed = item.terminalClosed === true;
       session.status = normalizeStatus(item.status || statuses.get(key) || session.status || "done");
       mergeReadState(session, item);
       statuses.set(key, session.status);
@@ -765,6 +873,7 @@ async function refreshCatalog() {
     }
     currentSessions = nextSessions;
     applySessions(nextSessions, true);
+    reconcileCurrentTerminal();
   } catch (error) {
     console.warn("catalog refresh failed:", error);
   } finally {
@@ -779,6 +888,7 @@ async function refreshCatalog() {
 function scheduleSessionRefresh() {
   scheduleOutputRefresh();
   scheduleCatalogRefresh();
+  refreshCurrentTerminal();
 }
 
 window.orca.plugin.on("sessions.changed", scheduleSessionRefresh);
@@ -831,6 +941,7 @@ async function load(options) {
     result.forEach(session => mergeReadState(session, session, previous.get(statusKey(session))));
     currentSessions = result;
     render(result);
+    reconcileCurrentTerminal();
     list.scrollTop = scrollTop;
   } catch (error) {
     console.error(error);
@@ -1036,7 +1147,19 @@ async function openSession(session, item) {
       report("跳转未执行：" + JSON.stringify(result), true);
       return;
     }
-    if (result.terminalId) session.terminalId = result.terminalId;
+    if (result.terminalId) {
+      session.terminalId = result.terminalId;
+      session.terminalClosed = false;
+      updateSessionItem(session);
+      syncSessionDetail(session);
+      applyCurrentTerminal({
+        workspaceId: session.workspaceId,
+        terminalId: result.terminalId,
+        title: session.title || null,
+        sessionId: session.id,
+        agent: session.agent
+      });
+    }
     if (result.focusDeferred) {
       report("已打开工作区，请点击终端标签完成聚焦", true);
       return;
@@ -1104,6 +1227,7 @@ document.addEventListener("visibilitychange", function() {
   if (!document.hidden) {
     refreshRuntime();
     refreshCatalog();
+    refreshCurrentTerminal();
   }
 });
 
@@ -1122,6 +1246,7 @@ function setRefreshInterval(seconds) {
   refreshTimer = setInterval(function() {
     if (!document.hidden) {
       refreshRuntime();
+      refreshCurrentTerminal();
     }
   }, seconds * 1000);
   catalogIntervalTimer = setInterval(function() {
@@ -1137,6 +1262,10 @@ executionTimer = setInterval(function() {
   if (!document.hidden) refreshExecutionTimes();
 }, 1000);
 
+setInterval(function() {
+  if (!document.hidden) refreshCurrentTerminal();
+}, 1500);
+
 window.orca.plugin.on("sessions.runtime", function(payload) {
   if (!document.hidden) applyAgentStatus(payload);
 });
@@ -1144,3 +1273,4 @@ window.orca.plugin.on("sessions.runtime", function(payload) {
 updateFilterSummary();
 load();
 setRefreshInterval(refreshInterval);
+refreshCurrentTerminal();

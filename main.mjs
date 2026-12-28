@@ -149,8 +149,11 @@ export default function activate(orca) {
     }
 
     let workspaces = [];
+    let workspacesTruncated = false;
     try {
-      workspaces = (await orca.host.call("workspace.list"))?.workspaces || [];
+      const workspaceResult = await orca.host.call("workspace.list");
+      workspaces = workspaceResult?.workspaces || [];
+      workspacesTruncated = workspaceResult?.truncated === true;
     } catch (error) {
       orca.log("workspace list for cwd refresh failed: " + error.message);
     }
@@ -159,14 +162,25 @@ export default function activate(orca) {
     }
 
     let runningAgents = [];
+    let runningAgentsIncomplete = false;
     try {
-      runningAgents = (await agentRuntime.listAllAgents(workspaces)).agents;
+      const agentResult = await agentRuntime.listAllAgents(workspaces);
+      runningAgents = agentResult.agents;
+      runningAgentsIncomplete = agentResult.incomplete;
+      await agentRuntime.syncRunningSessionMappings(runningAgents);
     } catch (error) {
       orca.log("agents list for status failed: " + error.message);
     }
 
     await Promise.all(sessions.map(session => readStoredSessionState(orca, session)));
     applyRuntimeStatus(sessions, runningAgents, agentRuntime);
+    await agentRuntime.applyTerminalClosure(
+      sessions,
+      workspaces,
+      runningAgents,
+      workspacesTruncated,
+      runningAgentsIncomplete
+    );
 
     return sortByUpdated(sessions).slice(0, query.limit);
   });
@@ -179,10 +193,18 @@ export default function activate(orca) {
     } catch (error) {
       orca.log("catalog history merge failed: " + error.message);
     }
+    let workspaces = [];
+    let workspacesTruncated = false;
     let runningAgents = [];
+    let runningAgentsIncomplete = false;
     try {
-      const workspaces = (await orca.host.call("workspace.list"))?.workspaces || [];
-      runningAgents = (await agentRuntime.listAllAgents(workspaces)).agents;
+      const workspaceResult = await orca.host.call("workspace.list");
+      workspaces = workspaceResult?.workspaces || [];
+      workspacesTruncated = workspaceResult?.truncated === true;
+      const agentResult = await agentRuntime.listAllAgents(workspaces);
+      runningAgents = agentResult.agents;
+      runningAgentsIncomplete = agentResult.incomplete;
+      await agentRuntime.syncRunningSessionMappings(runningAgents);
       for (const session of sessions) {
         session.cwd = resolveMovedCwd(session.cwd, workspaces);
       }
@@ -191,6 +213,13 @@ export default function activate(orca) {
     }
     await Promise.all(sessions.map(session => readStoredSessionState(orca, session)));
     applyRuntimeStatus(sessions, runningAgents, agentRuntime);
+    await agentRuntime.applyTerminalClosure(
+      sessions,
+      workspaces,
+      runningAgents,
+      workspacesTruncated,
+      runningAgentsIncomplete
+    );
     return {
       available: true,
       sessions: sortByUpdated(sessions).slice(0, query.limit)
@@ -200,6 +229,7 @@ export default function activate(orca) {
   orca.panels.handle("sessions.runtime", async () => {
     const inventory = await orca.host.call("workspace.list");
     const { agents, incomplete } = await agentRuntime.listAllAgents(inventory.workspaces);
+    await agentRuntime.syncRunningSessionMappings(agents);
     return {
       at: Date.now(),
       incomplete,
@@ -215,6 +245,10 @@ export default function activate(orca) {
   });
 
   orca.panels.handle("sessions.current", input => agentRuntime.isCurrentSession(input));
+  orca.panels.handle("sessions.currentTerminal", async () => ({
+    at: Date.now(),
+    current: await agentRuntime.readCurrentTerminal()
+  }));
 
   orca.panels.handle("sessions.setStatus", async input => {
     assertSessionRef(input);

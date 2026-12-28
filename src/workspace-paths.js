@@ -53,19 +53,26 @@ function collectTerminalPanes(value, output = []) {
     return output;
   }
   if (value.type === "terminal" && value.handle) output.push(value);
-  for (const child of [value.panes, ...(value.tabs || [])]) {
+  for (const child of [value.panes, value.children, ...(value.tabs || [])]) {
     collectTerminalPanes(child, output);
   }
   return output;
 }
 
-export function isActiveTerminalPane(layout, terminalId) {
+export function findActiveTerminalPane(layout) {
   const root = layout?.root;
-  if (root?.type !== "group" || !Array.isArray(root.tabs)) return false;
+  if (root?.type !== "group" || !Array.isArray(root.tabs)) return null;
   const tab = root.tabs.find(item => item.tabId === root.activeTabId);
-  if (!tab) return false;
-  const pane = collectTerminalPanes(tab.panes).find(item => item.handle === terminalId);
-  return Boolean(pane && (pane.active === true || tab.activeLeafId === pane.leafId));
+  if (!tab) return null;
+  const panes = collectTerminalPanes(tab.panes);
+  return panes.find(item => tab.activeLeafId && item.leafId === tab.activeLeafId) ||
+    panes.find(item => item.active === true) ||
+    (panes.length === 1 ? panes[0] : null);
+}
+
+export function isActiveTerminalPane(layout, terminalId) {
+  const pane = findActiveTerminalPane(layout);
+  return Boolean(pane && pane.handle === terminalId);
 }
 
 export async function readTerminalLayout(workspaceId, report, workspacePath) {
