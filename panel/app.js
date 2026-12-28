@@ -185,6 +185,15 @@ function showSessionHover(session) {
   if (hoverKey === key) return;
   hoverKey = key;
   const card = element("div", "hover-card");
+  card.appendChild(sessionDetailBody(session));
+  sessionHover.replaceChildren(card);
+  sessionHover.setAttribute("aria-hidden", "false");
+  sessionHover.classList.add("open");
+  positionSessionHover();
+}
+
+function sessionDetailBody(session) {
+  const card = document.createDocumentFragment();
   const header = element("div", "hover-header");
   const logo = document.createElement("img");
   logo.alt = agentName(session.agent);
@@ -218,10 +227,7 @@ function showSessionHover(session) {
     messages.appendChild(assistant);
   }
   if (messages.childElementCount) card.appendChild(messages);
-  sessionHover.replaceChildren(card);
-  sessionHover.setAttribute("aria-hidden", "false");
-  sessionHover.classList.add("open");
-  positionSessionHover();
+  return card;
 }
 
 function positionSessionHover() {
@@ -251,9 +257,61 @@ function hideSessionHover() {
   sessionHover.style.top = "0px";
 }
 
+let expandedKey = "";
+
+function collapseSessionDetail() {
+  if (!expandedKey) return;
+  const item = itemNodes.get(expandedKey);
+  const detail = byId("sessionDetail");
+  if (detail) detail.remove();
+  if (item) {
+    item.classList.remove("expanded");
+    item.setAttribute("aria-expanded", "false");
+  }
+  expandedKey = "";
+}
+
+function expandSessionDetail(session, item) {
+  collapseSessionDetail();
+  expandedKey = statusKey(session);
+  const card = element("div", "hover-card");
+  card.appendChild(sessionDetailBody(session));
+  const detail = element("div", "session-detail");
+  detail.id = "sessionDetail";
+  detail.appendChild(card);
+  item.insertAdjacentElement("afterend", detail);
+  item.classList.add("expanded");
+  item.setAttribute("aria-expanded", "true");
+}
+
+function toggleSessionDetail(session, item) {
+  if (expandedKey === statusKey(session)) {
+    collapseSessionDetail();
+    return;
+  }
+  expandSessionDetail(session, item);
+}
+
+function restoreSessionDetail() {
+  if (!expandedKey) return;
+  const item = itemNodes.get(expandedKey);
+  if (!item) {
+    expandedKey = "";
+    return;
+  }
+  const session = currentSessions.find(function(entry) { return statusKey(entry) === expandedKey; });
+  if (!session) {
+    expandedKey = "";
+    return;
+  }
+  if (byId("sessionDetail")) return;
+  expandSessionDetail(session, item);
+}
+
 function sessionItem(session) {
   const item = element("button", "item");
   if (session.unread) item.classList.add("unread");
+  item.setAttribute("aria-expanded", "false");
 
   const badge = element("div", "badge " + session.agent);
   const logo = document.createElement("img");
@@ -289,11 +347,17 @@ function sessionItem(session) {
   item.addEventListener("click", function(event) {
     event.preventDefault();
     event.stopPropagation();
+    if (event.detail > 1) return;
+    toggleSessionDetail(session, item);
+  });
+  item.addEventListener("dblclick", function(event) {
+    event.preventDefault();
+    event.stopPropagation();
     if (openingSession) {
-      logSession("第 " + event.detail + " 次单击已屏蔽（操作进行中） " + session.id);
+      logSession("双击已屏蔽（操作进行中） " + session.id);
       return;
     }
-    logSession("第 " + event.detail + " 次单击 → 判断当前 session " + session.id);
+    logSession("双击 → 判断当前 session " + session.id);
     openSession(session, item);
   });
   item.addEventListener("pointerenter", function(event) {
@@ -414,6 +478,7 @@ function render(sessions) {
     itemNodes.set(statusKey(session), node);
     list.appendChild(node);
   });
+  restoreSessionDetail();
 }
 
 function updateSessionItem(session) {
@@ -635,6 +700,7 @@ async function refreshCatalog() {
     } else {
       list.replaceChildren(...nextNodes);
     }
+    restoreSessionDetail();
     byId("count").textContent = nextSessions.length ? " " + nextSessions.length : "";
     nextSessions.forEach(updateSessionItem);
   } catch (error) {

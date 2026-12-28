@@ -183,6 +183,20 @@ body {
 #sessionHover.open { display: block; }
 @keyframes hover-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 
+.item.expanded { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.item.expanded .title { font-weight: 700; }
+.session-detail {
+  margin: -2px 0 8px 40px; max-width: min(680px, calc(100% - 40px));
+  animation: detail-in .14s ease-out;
+}
+@keyframes detail-in { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.session-detail .hover-card {
+  background: color-mix(in srgb, var(--bg) 92%, var(--fg));
+  border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .22);
+}
+.session-detail .hover-preview { max-height: 24em; }
+
 .hover-card { display: flex; flex-direction: column; }
 .hover-header {
   display: flex; align-items: center; gap: 10px;
