@@ -139,13 +139,15 @@ body {
   overflow: hidden; text-overflow: ellipsis;
 }
 .preview {
-  margin-top: 4px; padding: 0 8px; border-left: 2px solid transparent; border-radius: 4px;
+  margin-top: 4px; padding: 5px 9px; border-left: 2px solid transparent; border-radius: 4px;
   font-size: 12px; line-height: 17px; color: var(--muted);
   word-break: break-word; overflow-wrap: anywhere;
 }
 .preview.user {
+  color: var(--fg);
+  font-weight: 500;
   border-left-color: color-mix(in srgb, var(--accent) 65%, transparent);
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
 .preview p { display: inline; margin: 0; }
 .preview p + p::before { content: " "; }
@@ -298,13 +300,14 @@ body {
 }
 .detail-caption.user { color: color-mix(in srgb, var(--accent) 88%, var(--fg)); }
 .detail-preview {
-  padding: 6px 9px; border-left: 2px solid transparent; border-radius: 4px;
+  padding: 10px 10px; border-left: 2px solid transparent; border-radius: 4px;
   font-size: 11.5px; line-height: 18px; color: var(--muted);
   word-break: break-word; overflow-wrap: anywhere; white-space: pre-wrap;
 }
 .detail-preview.user {
+  color: var(--fg);
   border-left-color: color-mix(in srgb, var(--accent) 65%, transparent);
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
 .detail-preview > :first-child { margin-top: 0; }
 .detail-preview > :last-child { margin-bottom: 0; }
