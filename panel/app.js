@@ -314,14 +314,23 @@ function sessionDetailBody(session) {
 
 let expandedKey = "";
 
+function updateDetailToggle(toggle, expanded) {
+  if (!toggle) return;
+  const label = expanded ? "折叠会话详情" : "展开会话详情";
+  toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+  toggle.setAttribute("aria-label", label);
+  toggle.title = label;
+}
+
 function collapseSessionDetail() {
   if (!expandedKey) return;
   const item = itemNodes.get(expandedKey);
+  const toggle = item?.querySelector(".detail-toggle");
   const detail = byId("sessionDetail");
   if (detail) detail.remove();
   if (item) {
     item.classList.remove("expanded");
-    item.setAttribute("aria-expanded", "false");
+    updateDetailToggle(toggle, false);
   }
   expandedKey = "";
 }
@@ -334,7 +343,8 @@ function expandSessionDetail(session, item) {
   detail.appendChild(sessionDetailBody(session));
   item.insertAdjacentElement("afterend", detail);
   item.classList.add("expanded");
-  item.setAttribute("aria-expanded", "true");
+  const toggle = item.querySelector(".detail-toggle");
+  updateDetailToggle(toggle, true);
 }
 
 function toggleSessionDetail(session, item) {
@@ -397,15 +407,32 @@ function syncSessionDetail(session) {
 }
 
 function sessionItem(session) {
-  const item = element("button", "item");
-  item.setAttribute("aria-expanded", "false");
+  const item = element("div", "item");
+  item.setAttribute("role", "button");
+  item.tabIndex = 0;
 
+  const rail = element("div", "rail");
   const badge = element("div", "badge " + session.agent);
   const logo = document.createElement("img");
   logo.alt = session.agent;
   logo.loading = "lazy";
   logo.src = session.agent === "rpi" ? "logos/rpi.svg" : "logos/codex.svg";
   badge.appendChild(logo);
+  rail.appendChild(badge);
+  const detailToggle = element("button", "detail-toggle", "▾");
+  detailToggle.type = "button";
+  detailToggle.setAttribute("aria-controls", "sessionDetail");
+  updateDetailToggle(detailToggle, false);
+  detailToggle.addEventListener("click", function(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    toggleSessionDetail(session, item);
+  });
+  detailToggle.addEventListener("dblclick", function(event) {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  rail.appendChild(detailToggle);
 
   const main = element("div", "main");
   const heading = element("div", "heading");
@@ -414,7 +441,6 @@ function sessionItem(session) {
   const title = element("div", "title", sessionName(session));
   updateTerminalClosedTitle(title, session);
   heading.appendChild(title);
-  heading.appendChild(element("span", "chevron", "›"));
   main.appendChild(heading);
   appendPreview(main, "user", session.lastUserMessage || session.firstMessage, session.title);
 
@@ -428,7 +454,7 @@ function sessionItem(session) {
   const side = element("div", "side");
   side.appendChild(element("div", "time", ago(session.updatedAt || session.createdAt)));
 
-  item.appendChild(badge);
+  item.appendChild(rail);
   item.appendChild(main);
   item.appendChild(side);
   item.dataset.key = statusKey(session);
@@ -436,17 +462,15 @@ function sessionItem(session) {
     event.preventDefault();
     event.stopPropagation();
     if (event.detail > 1) return;
-    markSessionRead(session, event.detail === 1);
-    toggleSessionDetail(session, item);
+    markSessionRead(session, true);
+    openSession(session, item);
   });
-  item.addEventListener("dblclick", function(event) {
+  item.addEventListener("keydown", function(event) {
+    if (event.target !== item) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
     event.stopPropagation();
-    if (openingSession) {
-      logSession("双击已屏蔽（操作进行中） " + session.id);
-      return;
-    }
-    logSession("双击 → 判断当前 session " + session.id);
+    markSessionRead(session, true);
     openSession(session, item);
   });
   item.addEventListener("contextmenu", function(event) {
@@ -1064,7 +1088,7 @@ async function openSession(session, item) {
   }
   item.classList.add("active");
   try {
-    report("双击 → 检查当前终端 " + JSON.stringify({
+    report("单击 → 检查当前终端 " + JSON.stringify({
       agent: session.agent,
       sessionId: session.id,
       listedTerminalId: session.terminalId || null,
