@@ -12,7 +12,7 @@ const workerDisposables = [];
 let closeSessionWatcher = null;
 
 function parseListQuery(input) {
-  const limitValue = Number(input?.limit ?? 10);
+  const limitValue = Number(input?.limit ?? MAX_LIMIT);
   if (!Number.isFinite(limitValue) || limitValue < 1) {
     throw new Error("limit must be a positive number");
   }

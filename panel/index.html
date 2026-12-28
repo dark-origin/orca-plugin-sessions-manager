@@ -56,9 +56,13 @@
   <div class="list" id="list"></div>
 
   <div class="foot">
-    <button class="btn more" id="more">Load 10 more</button>
+    <button class="log-toggle" id="logToggle" aria-expanded="false" aria-controls="sessionLog">
+      <span class="log-toggle-chevron">›</span>
+      <span>会话日志</span>
+      <span class="log-toggle-count" id="logCount">0</span>
+    </button>
+    <div id="sessionLog" role="log" aria-label="会话打开日志" tabindex="0"></div>
   </div>
-  <div id="sessionLog" role="log" aria-label="会话打开日志" tabindex="0"></div>
   <div id="sessionMenu" role="menu" aria-label="会话操作"></div>
 
   <dialog id="terminalDialog" aria-labelledby="terminalHeading">

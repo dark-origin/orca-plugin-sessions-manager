@@ -1,4 +1,3 @@
-let shown = 10;
 let days = 1;
 let agentFilter = "all";
 let statusFilter = "all";
@@ -583,7 +582,7 @@ async function refreshCatalog() {
   }
   const revision = viewRevision;
   const query = {
-    limit: shown,
+    limit: 1000,
     days,
     agent: agentFilter,
     status: statusFilter
@@ -753,10 +752,9 @@ async function load(options) {
   const hadContent = Boolean(list.firstElementChild);
   const status = element("div", "status", silent && hadContent ? "Refreshing…" : "Loading…");
   if (!silent || !hadContent) list.replaceChildren(status);
-  byId("more").disabled = true;
   try {
     const result = await window.orca.plugin.request("sessions.list", {
-      limit: shown,
+      limit: 1000,
       days,
       agent: agentFilter,
       status: statusFilter
@@ -767,14 +765,11 @@ async function load(options) {
     currentSessions = result;
     render(result);
     list.scrollTop = scrollTop;
-    byId("more").disabled = statusFilter === "all" && result.length < shown;
-    byId("more").textContent = "Load 10 more";
   } catch (error) {
     console.error(error);
     if (revision === viewRevision && (!silent || !hadContent)) {
       list.replaceChildren(emptyState("Refresh failed"));
     }
-    byId("more").disabled = false;
   } finally {
     loading = false;
     if (refreshQueued) {
@@ -795,8 +790,26 @@ function logSession(message, warning) {
   row.appendChild(element("span", null, message));
   log.appendChild(row);
   while (log.childElementCount > 300) log.firstElementChild.remove();
-  log.scrollTop = log.scrollHeight;
+  byId("logCount").textContent = String(log.childElementCount);
+  if (document.querySelector(".foot").classList.contains("log-open")) {
+    log.scrollTop = log.scrollHeight;
+  }
 }
+
+function setLogOpen(open) {
+  const foot = document.querySelector(".foot");
+  const toggle = byId("logToggle");
+  foot.classList.toggle("log-open", open);
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) {
+    const log = byId("sessionLog");
+    log.scrollTop = log.scrollHeight;
+  }
+}
+
+byId("logToggle").addEventListener("click", function() {
+  setLogOpen(!document.querySelector(".foot").classList.contains("log-open"));
+});
 
 window.orca.plugin.on("sessions.progress", function(event) {
   logSession(event.message);
@@ -932,7 +945,6 @@ byId("range").addEventListener("click", function(event) {
   if (!chip) return;
   days = Number(chip.dataset.days) || 0;
   selectChip(byId("range"), "days", days);
-  shown = 10;
   load();
 });
 
@@ -941,7 +953,6 @@ byId("agent").addEventListener("click", function(event) {
   if (!chip) return;
   agentFilter = chip.dataset.agent;
   selectChip(byId("agent"), "agent", agentFilter);
-  shown = 10;
   load();
 });
 
@@ -950,15 +961,10 @@ byId("status").addEventListener("click", function(event) {
   if (!chip) return;
   statusFilter = chip.dataset.status;
   selectChip(byId("status"), "status", statusFilter);
-  shown = 10;
   load();
 });
 
 byId("refresh").addEventListener("click", function() { load(); });
-byId("more").addEventListener("click", function() {
-  shown += 10;
-  load();
-});
 
 document.addEventListener("visibilitychange", function() {
   if (!document.hidden) {
