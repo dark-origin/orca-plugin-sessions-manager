@@ -133,7 +133,7 @@ function appendPreview(parent, kind, value, skipValue) {
   const text = previewText(value);
   if (!text || text === previewText(skipValue)) return;
   const node = element("div", "preview " + kind);
-  node.appendChild(document.createTextNode(text));
+  node.innerHTML = SessionMarkdown.render(value);
   parent.appendChild(node);
 }
 
@@ -141,7 +141,7 @@ function updatePreview(node, value) {
   if (!node) return;
   const text = previewText(value);
   if (!text) return;
-  node.replaceChildren(document.createTextNode(text));
+  node.innerHTML = SessionMarkdown.render(value);
 }
 
 function sessionInfoRows(session) {
