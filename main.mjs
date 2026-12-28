@@ -130,45 +130,6 @@ function agentMatchesSession(agent, session) {
     (!agent.sessionId && session.agent === "rpi")));
 }
 
-function cleanTerminalLine(value) {
-  return String(value || "")
-    .replace(/\p{Cc}\][^\p{Cc}]*(?:\p{Cc}\\|\p{Cc})/gu, "")
-    .replace(/\p{Cc}\[[?0-9;]*[A-Za-z]/gu, "")
-    .replace(/\p{Cc}/gu, "")
-    .replace(/^(?:[\s⠀-⣿⏳⌛✻✳⚠❓❔•·▌❯›>])+/, "")
-    .trim();
-}
-
-function isTerminalChrome(value) {
-  const text = String(value || "").trim();
-  return !text || /^(?:Tip:|To continue:|Use .+ to)/i.test(text);
-}
-
-function summarizeTerminalOutput(lines) {
-  const original = [];
-  const normalized = [];
-  (lines || []).forEach(line => {
-    const value = cleanTerminalLine(line);
-    if (isTerminalChrome(value)) return;
-    original.push(line);
-    normalized.push(value);
-  });
-  let userBoundary = -1;
-  normalized.forEach((value, index) => {
-    if (/^(?:❯|›|>|▌)\s/.test(String(original[index] || ""))) userBoundary = index;
-  });
-  return normalized.slice(Math.max(userBoundary + 1, normalized.length - 8)).join(" / ");
-}
-
-function terminalSignature(value) {
-  let hash = 2166136261;
-  for (let index = 0; index < value.length; index++) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(36);
-}
-
 export default function activate(orca) {
   orca.log("RPI Sessions plugin activated");
   const agentRuntime = createAgentRuntime(orca);
@@ -269,36 +230,6 @@ export default function activate(orca) {
         state: agentRuntime.resolveTerminalState(agent),
         title: agent.title || null
       }))
-    };
-  });
-
-  orca.panels.handle("sessions.output", async input => {
-    const terminals = Array.isArray(input?.terminals) ? input.terminals.slice(0, 40) : [];
-    const outputs = await Promise.allSettled(terminals.map(async terminal => {
-      if (!terminal?.terminalId) throw new Error("terminalId required");
-      const result = await orca.host.call("terminal.read", {
-        terminalId: terminal.terminalId,
-        maxLines: Math.min(Math.max(Number(terminal.maxLines) || 80, 10), 200)
-      });
-      const content = summarizeTerminalOutput(result?.lines);
-      return {
-        id: terminal.id || null,
-        agent: terminal.agent || null,
-        terminalId: terminal.terminalId,
-        ok: true,
-        content,
-        signature: terminalSignature(content)
-      };
-    }));
-    return {
-      at: Date.now(),
-      outputs: outputs.map((result, index) => result.status === "fulfilled" ? result.value : {
-        id: terminals[index]?.id || null,
-        agent: terminals[index]?.agent || null,
-        terminalId: terminals[index]?.terminalId || null,
-        ok: false,
-        error: result.reason?.message || "terminal read failed"
-      })
     };
   });
 

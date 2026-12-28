@@ -39,7 +39,6 @@
     { "kind": "agent:read" },
     { "kind": "agent:launch" },
     { "kind": "history:read" },
-    { "kind": "terminal:send" },
-    { "kind": "terminal:read" }
+    { "kind": "terminal:send" }
   ]
 }

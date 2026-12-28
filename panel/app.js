@@ -8,8 +8,6 @@ let refreshInterval = 5;
 let changeRefreshTimer = null;
 let catalogRefreshTimer = null;
 let catalogIntervalTimer = null;
-let terminalOutputLoading = false;
-let terminalOutputQueued = false;
 let runtimeLoading = false;
 let runtimeQueued = false;
 let catalogLoading = false;
@@ -207,14 +205,6 @@ function sessionDetailBody(session) {
     user.appendChild(userPreview);
     messages.appendChild(user);
   }
-  if (session.lastMessage) {
-    const assistant = element("div", "detail-message assistant");
-    assistant.appendChild(element("div", "detail-caption assistant", "模型消息"));
-    const assistantPreview = element("div", "detail-preview assistant");
-    assistantPreview.innerHTML = SessionMarkdown.render(session.lastMessage);
-    assistant.appendChild(assistantPreview);
-    messages.appendChild(assistant);
-  }
   if (messages.childElementCount) body.appendChild(messages);
   return body;
 }
@@ -288,7 +278,6 @@ function sessionItem(session) {
   heading.appendChild(element("span", "chevron", "›"));
   main.appendChild(heading);
   appendPreview(main, "user", session.lastUserMessage || session.firstMessage, session.title);
-  appendPreview(main, "assistant", session.lastMessage);
 
   const meta = element("div", "meta");
   meta.appendChild(element("span", "project", projectName(session.cwd)));
@@ -444,7 +433,6 @@ function updateSessionItem(session) {
   const titleNode = node.querySelector(".title");
   if (titleNode) titleNode.textContent = session.title || session.id.slice(0, 8);
   updatePreview(node.querySelector(".preview.user"), session.lastUserMessage || session.firstMessage);
-  updatePreview(node.querySelector(".preview.assistant"), session.lastMessage);
   const projectNode = node.querySelector(".project");
   if (projectNode && session.cwd) projectNode.textContent = projectName(session.cwd);
   const executionNode = node.querySelector(".execution");
@@ -617,11 +605,7 @@ async function refreshCatalog() {
       session.lastUserAt = item.lastUserAt || session.lastUserAt || null;
       session.lastAssistantAt = item.lastAssistantAt || session.lastAssistantAt || null;
       const itemUpdatedAt = item.updatedAt || item.createdAt || 0;
-      if (!session.outputAt || itemUpdatedAt >= session.outputAt) {
-        session.lastMessage = item.lastMessage || session.lastMessage || "";
-        session.outputAt = 0;
-      }
-      session.updatedAt = Math.max(itemUpdatedAt, session.updatedAt || 0, session.outputAt || 0);
+      session.updatedAt = Math.max(itemUpdatedAt, session.updatedAt || 0);
       session.createdAt = item.createdAt || session.createdAt || 0;
       session.messageCount = item.messageCount != null ? item.messageCount : session.messageCount || 0;
       session.cwd = item.cwd || session.cwd || "";
@@ -664,51 +648,6 @@ async function refreshCatalog() {
   }
 }
 
-async function refreshTerminalOutputs() {
-  if (terminalOutputLoading) {
-    terminalOutputQueued = true;
-    return;
-  }
-  terminalOutputLoading = true;
-  try {
-    const now = Date.now();
-    const terminals = currentSessions
-      .filter(session => session.terminalId && (
-        ["working", "waiting"].includes(normalizeStatus(statuses.get(statusKey(session)) || session.status)) ||
-        now - Number(session.updatedAt || 0) < 10000
-      ))
-      .slice(0, 40)
-      .map(session => ({
-        id: session.id,
-        agent: session.agent,
-        terminalId: session.terminalId,
-        maxLines: 80
-      }));
-    if (!terminals.length) return;
-    const result = await window.orca.plugin.request("sessions.output", { terminals });
-    (result.outputs || []).forEach(function(output) {
-      const session = currentSessions.find(item => item.id === output.id && item.terminalId === output.terminalId);
-      if (!session || !output.ok) return;
-      if (output.signature === session.outputSignature) return;
-      session.outputSignature = output.signature;
-      if (output.content && output.content !== session.lastMessage) {
-        session.lastMessage = output.content;
-        session.outputAt = result.at;
-        session.updatedAt = result.at;
-        updateSessionItem(session);
-      }
-    });
-  } catch (error) {
-    console.warn("terminal output refresh failed:", error);
-  } finally {
-    terminalOutputLoading = false;
-    if (terminalOutputQueued) {
-      terminalOutputQueued = false;
-      setTimeout(function() { refreshTerminalOutputs(); }, 100);
-    }
-  }
-}
-
 function scheduleSessionRefresh() {
   scheduleOutputRefresh();
   scheduleCatalogRefresh();
@@ -722,7 +661,6 @@ function scheduleOutputRefresh(delay) {
   changeRefreshTimer = setTimeout(function() {
     changeRefreshTimer = null;
     refreshRuntime();
-    refreshTerminalOutputs();
   }, delay || 180);
 }
 
@@ -998,7 +936,6 @@ document.addEventListener("visibilitychange", function() {
   if (!document.hidden) {
     refreshRuntime();
     refreshCatalog();
-    refreshTerminalOutputs();
   }
 });
 
@@ -1017,7 +954,6 @@ function setRefreshInterval(seconds) {
   refreshTimer = setInterval(function() {
     if (!document.hidden) {
       refreshRuntime();
-      refreshTerminalOutputs();
     }
   }, seconds * 1000);
   catalogIntervalTimer = setInterval(function() {
