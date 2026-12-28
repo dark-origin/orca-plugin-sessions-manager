@@ -144,20 +144,17 @@ function updatePreview(node, value) {
   node.replaceChildren(document.createTextNode(text));
 }
 
-const sessionHover = byId("sessionHover");
-let hoverKey = "";
-
 function sessionInfoRows(session) {
   const status = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
   return [
     ["会话 ID", session.id],
     ["智能体", agentName(session.agent)],
-    ["状态", hoverStatusLabel(status)],
+    ["状态", detailStatusLabel(status)],
     ["路径", session.cwd || "-"],
     ["工作区", session.workspaceId || "-"],
     ["终端", session.terminalId || "-"],
     ["消息数", session.messageCount ? String(session.messageCount) : "-"],
-    ["执行时间", hoverExecutionTime(session, status) || "-"],
+    ["执行时间", detailExecutionTime(session, status) || "-"],
     ["更新时间", ago(session.updatedAt || session.createdAt) || "-"]
   ];
 }
@@ -166,12 +163,12 @@ function agentName(agent) {
   return agent === "rpi" ? "RPI" : "Codex";
 }
 
-function hoverStatusLabel(status) {
+function detailStatusLabel(status) {
   const labels = { working: "运行中", done: "已完成", failed: "失败", waiting: "等待中", idle: "已完成" };
   return labels[status] || "空闲";
 }
 
-function hoverExecutionTime(session, status) {
+function detailExecutionTime(session, status) {
   const start = Number(session.lastUserAt);
   if (!start) return "";
   if (status === "working") return "已运行 " + duration(Date.now() - start);
@@ -180,81 +177,47 @@ function hoverExecutionTime(session, status) {
   return "耗时 " + duration(end - start);
 }
 
-function showSessionHover(session) {
-  const key = statusKey(session);
-  if (hoverKey === key) return;
-  hoverKey = key;
-  const card = element("div", "hover-card");
-  card.appendChild(sessionDetailBody(session));
-  sessionHover.replaceChildren(card);
-  sessionHover.setAttribute("aria-hidden", "false");
-  sessionHover.classList.add("open");
-  positionSessionHover();
-}
-
 function sessionDetailBody(session) {
-  const card = document.createDocumentFragment();
-  const header = element("div", "hover-header");
+  const body = document.createDocumentFragment();
+  const header = element("div", "detail-header");
   const logo = document.createElement("img");
   logo.alt = agentName(session.agent);
-  logo.className = "hover-logo";
+  logo.className = "detail-logo";
   logo.src = session.agent === "rpi" ? "logos/rpi.svg" : "logos/codex.svg";
-  const heading = element("div", "hover-heading");
-  heading.appendChild(element("div", "hover-title", sessionName(session)));
+  const heading = element("div", "detail-heading");
+  heading.appendChild(element("div", "detail-title", sessionName(session)));
   const status = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
-  const chip = element("span", "hover-state " + status, hoverStatusLabel(status));
+  const chip = element("span", "detail-state " + status, detailStatusLabel(status));
   heading.appendChild(chip);
   header.appendChild(logo);
   header.appendChild(heading);
-  card.appendChild(header);
-  const grid = element("div", "hover-grid");
+  body.appendChild(header);
+  const grid = element("div", "detail-grid");
   sessionInfoRows(session).forEach(function(row) {
-    grid.appendChild(element("span", "hover-label", row[0]));
-    grid.appendChild(element("span", "hover-value", row[1]));
+    grid.appendChild(element("span", "detail-label", row[0]));
+    grid.appendChild(element("span", "detail-value", row[1]));
   });
-  card.appendChild(grid);
-  const messages = element("div", "hover-messages");
-  if (session.lastUserMessage) {
-    messages.appendChild(element("div", "hover-caption user", "用户"));
-    const user = element("div", "hover-preview user");
-    user.innerHTML = SessionMarkdown.render(session.lastUserMessage);
+  body.appendChild(grid);
+  const messages = element("div", "detail-messages");
+  const userMessage = session.lastUserMessage || session.firstMessage;
+  if (userMessage) {
+    const user = element("div", "detail-message user");
+    user.appendChild(element("div", "detail-caption user", "用户消息"));
+    const userPreview = element("div", "detail-preview user");
+    userPreview.innerHTML = SessionMarkdown.render(userMessage);
+    user.appendChild(userPreview);
     messages.appendChild(user);
   }
   if (session.lastMessage) {
-    messages.appendChild(element("div", "hover-caption assistant", "模型"));
-    const assistant = element("div", "hover-preview assistant");
-    assistant.innerHTML = SessionMarkdown.render(session.lastMessage);
+    const assistant = element("div", "detail-message assistant");
+    assistant.appendChild(element("div", "detail-caption assistant", "模型消息"));
+    const assistantPreview = element("div", "detail-preview assistant");
+    assistantPreview.innerHTML = SessionMarkdown.render(session.lastMessage);
+    assistant.appendChild(assistantPreview);
     messages.appendChild(assistant);
   }
-  if (messages.childElementCount) card.appendChild(messages);
-  return card;
-}
-
-function positionSessionHover() {
-  const card = sessionHover.firstElementChild;
-  if (!card) return;
-  const rect = card.getBoundingClientRect();
-  const x = Number(sessionHover.dataset.x || 0);
-  const y = Number(sessionHover.dataset.y || 0);
-  const nextX = x + 14 + rect.width > window.innerWidth ? x - rect.width - 14 : x + 14;
-  const nextY = Math.min(y, window.innerHeight - rect.height - 8);
-  sessionHover.style.left = Math.max(8, nextX) + "px";
-  sessionHover.style.top = Math.max(8, nextY) + "px";
-}
-
-function moveSessionHover(event) {
-  sessionHover.dataset.x = String(event.clientX);
-  sessionHover.dataset.y = String(event.clientY);
-  if (sessionHover.classList.contains("open")) positionSessionHover();
-}
-
-function hideSessionHover() {
-  hoverKey = "";
-  sessionHover.classList.remove("open");
-  sessionHover.setAttribute("aria-hidden", "true");
-  sessionHover.replaceChildren();
-  sessionHover.style.left = "0px";
-  sessionHover.style.top = "0px";
+  if (messages.childElementCount) body.appendChild(messages);
+  return body;
 }
 
 let expandedKey = "";
@@ -274,11 +237,9 @@ function collapseSessionDetail() {
 function expandSessionDetail(session, item) {
   collapseSessionDetail();
   expandedKey = statusKey(session);
-  const card = element("div", "hover-card");
-  card.appendChild(sessionDetailBody(session));
   const detail = element("div", "session-detail");
   detail.id = "sessionDetail";
-  detail.appendChild(card);
+  detail.appendChild(sessionDetailBody(session));
   item.insertAdjacentElement("afterend", detail);
   item.classList.add("expanded");
   item.setAttribute("aria-expanded", "true");
@@ -325,6 +286,7 @@ function sessionItem(session) {
   const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
   heading.appendChild(element("span", "state " + state, statusLabel(state)));
   heading.appendChild(element("div", "title", session.title || session.id.slice(0, 8)));
+  heading.appendChild(element("span", "chevron", "›"));
   main.appendChild(heading);
   appendPreview(main, "user", session.lastUserMessage || session.firstMessage, session.title);
   appendPreview(main, "assistant", session.lastMessage);
@@ -359,14 +321,6 @@ function sessionItem(session) {
     }
     logSession("双击 → 判断当前 session " + session.id);
     openSession(session, item);
-  });
-  item.addEventListener("pointerenter", function(event) {
-    moveSessionHover(event);
-    showSessionHover(session);
-  });
-  item.addEventListener("pointermove", moveSessionHover);
-  item.addEventListener("pointerleave", function() {
-    hideSessionHover();
   });
   item.addEventListener("contextmenu", function(event) {
     event.preventDefault();
@@ -452,10 +406,7 @@ document.addEventListener("keydown", function(event) {
   if (event.key === "Escape") closeSessionMenu();
 });
 byId("list").addEventListener("scroll", closeSessionMenu);
-byId("list").addEventListener("scroll", hideSessionHover);
 window.addEventListener("blur", closeSessionMenu);
-window.addEventListener("blur", hideSessionHover);
-window.addEventListener("resize", hideSessionHover);
 
 function emptyState(title) {
   const node = element("div", "empty");
