@@ -65,6 +65,10 @@ function element(tag, className, text) {
   return node;
 }
 
+function setText(node, value) {
+  if (node && node.textContent !== value) node.textContent = value;
+}
+
 function projectName(cwd) {
   const parts = String(cwd || "").replace(/\\/g, "/").split("/").filter(Boolean);
   return parts[parts.length - 1] || "-";
@@ -130,6 +134,7 @@ function appendPreview(parent, kind, value, skipValue) {
   const text = previewText(value);
   if (!text || text === previewText(skipValue)) return;
   const node = element("div", "preview " + kind);
+  node.dataset.source = String(value || "");
   node.innerHTML = SessionMarkdown.render(value);
   parent.appendChild(node);
 }
@@ -138,6 +143,9 @@ function updatePreview(node, value) {
   if (!node) return;
   const text = previewText(value);
   if (!text) return;
+  const source = String(value || "");
+  if (node.dataset.source === source) return;
+  node.dataset.source = source;
   node.innerHTML = SessionMarkdown.render(value);
 }
 
@@ -201,6 +209,7 @@ function sessionDetailBody(session) {
     const user = element("div", "detail-message user");
     user.appendChild(element("div", "detail-caption user", "用户消息"));
     const userPreview = element("div", "detail-preview user");
+    userPreview.dataset.source = String(userMessage || "");
     userPreview.innerHTML = SessionMarkdown.render(userMessage);
     user.appendChild(userPreview);
     messages.appendChild(user);
@@ -256,6 +265,37 @@ function restoreSessionDetail() {
   }
   if (byId("sessionDetail")) return;
   expandSessionDetail(session, item);
+}
+
+function syncSessionDetail(session) {
+  if (!expandedKey || expandedKey !== statusKey(session)) return;
+  const detail = byId("sessionDetail");
+  if (!detail) return;
+
+  const status = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
+  const chip = detail.querySelector(".detail-state");
+  if (chip) {
+    const className = "detail-state " + status;
+    if (chip.className !== className) chip.className = className;
+    setText(chip, detailStatusLabel(status));
+  }
+  setText(detail.querySelector(".detail-title"), sessionName(session));
+
+  const rows = sessionInfoRows(session);
+  detail.querySelectorAll(".detail-value").forEach(function(node, index) {
+    if (rows[index]) setText(node, rows[index][1]);
+  });
+
+  const preview = detail.querySelector(".detail-preview.user");
+  if (preview) {
+    const source = String(session.lastUserMessage || session.firstMessage || "");
+    if (preview.dataset.source !== source) {
+      const scrollTop = preview.scrollTop;
+      preview.dataset.source = source;
+      preview.innerHTML = SessionMarkdown.render(source);
+      preview.scrollTop = scrollTop;
+    }
+  }
 }
 
 function sessionItem(session) {
@@ -403,20 +443,65 @@ function emptyState(title) {
   return node;
 }
 
-function render(sessions) {
+function applySessions(sessions, retainNodes) {
   const list = byId("list");
-  itemNodes.clear();
-  list.replaceChildren();
-  byId("count").textContent = sessions.length ? " " + sessions.length : "";
   if (!sessions.length) {
-    list.appendChild(emptyState("No sessions in this range"));
+    list.replaceChildren(emptyState("No sessions in this range"));
+    itemNodes.clear();
+    collapseSessionDetail();
+    byId("count").textContent = "";
     return;
   }
+
+  const nextKeys = new Set(sessions.map(statusKey));
+  if (!retainNodes) {
+    list.replaceChildren();
+    itemNodes.clear();
+  } else {
+    for (const [key, node] of itemNodes) {
+      if (!nextKeys.has(key)) {
+        node.remove();
+        itemNodes.delete(key);
+      }
+    }
+    if (expandedKey && !nextKeys.has(expandedKey)) collapseSessionDetail();
+  }
+
+  const detail = byId("sessionDetail");
+  let anchor = list.firstElementChild;
   sessions.forEach(function(session) {
-    const node = sessionItem(session);
-    itemNodes.set(statusKey(session), node);
-    list.appendChild(node);
+    const key = statusKey(session);
+    let node = retainNodes ? itemNodes.get(key) : null;
+    if (!node) {
+      node = sessionItem(session);
+      itemNodes.set(key, node);
+    }
+    node.dataset.key = key;
+    if (node !== anchor) list.insertBefore(node, anchor);
+    anchor = node.nextElementSibling;
+
+    if (expandedKey === key && detail) {
+      if (node.nextElementSibling !== detail) node.insertAdjacentElement("afterend", detail);
+      anchor = detail.nextElementSibling;
+    }
+    updateSessionItem(session);
   });
+
+  while (anchor) {
+    const next = anchor.nextElementSibling;
+    if (anchor.classList.contains("item")) anchor.remove();
+    anchor = next;
+  }
+
+  if (expandedKey) {
+    const session = currentSessions.find(function(entry) { return statusKey(entry) === expandedKey; });
+    if (session) syncSessionDetail(session);
+  }
+  byId("count").textContent = " " + sessions.length;
+}
+
+function render(sessions) {
+  applySessions(sessions, false);
   restoreSessionDetail();
 }
 
@@ -427,22 +512,23 @@ function updateSessionItem(session) {
   const state = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
   const stateNode = node.querySelector(".state");
   if (stateNode) {
-    stateNode.className = "state " + state;
-    stateNode.textContent = statusLabel(state);
+    const className = "state " + state;
+    if (stateNode.className !== className) stateNode.className = className;
+    setText(stateNode, statusLabel(state));
   }
   const titleNode = node.querySelector(".title");
-  if (titleNode) titleNode.textContent = session.title || session.id.slice(0, 8);
+  if (titleNode) setText(titleNode, session.title || session.id.slice(0, 8));
   updatePreview(node.querySelector(".preview.user"), session.lastUserMessage || session.firstMessage);
   const projectNode = node.querySelector(".project");
-  if (projectNode && session.cwd) projectNode.textContent = projectName(session.cwd);
+  if (projectNode && session.cwd) setText(projectNode, projectName(session.cwd));
   const executionNode = node.querySelector(".execution");
-  if (executionNode) executionNode.textContent = executionTime(session);
+  if (executionNode) setText(executionNode, executionTime(session));
   const countNode = Array.from(node.querySelectorAll(".meta span")).find(function(span) {
     return String(span.textContent || "").endsWith("msgs");
   });
-  if (countNode && session.messageCount) countNode.textContent = session.messageCount + " msgs";
+  if (countNode && session.messageCount) setText(countNode, session.messageCount + " msgs");
   const timeNode = node.querySelector(".time");
-  if (timeNode) timeNode.textContent = ago(session.updatedAt || session.createdAt);
+  if (timeNode) setText(timeNode, ago(session.updatedAt || session.createdAt));
   let pill = node.querySelector(".unread-pill");
   if (session.unread && !pill) {
     const meta = node.querySelector(".meta");
@@ -458,7 +544,7 @@ function refreshExecutionTimes() {
     if (state !== "working") return;
     const node = itemNodes.get(statusKey(session));
     const executionNode = node?.querySelector(".execution");
-    if (executionNode) executionNode.textContent = executionTime(session);
+    if (executionNode) setText(executionNode, executionTime(session));
   });
 }
 
@@ -469,8 +555,9 @@ function updateSessionStatus(session, state) {
   if (!item) return;
   const stateNode = item.querySelector(".state");
   if (stateNode) {
-    stateNode.className = "state " + state;
-    stateNode.textContent = statusLabel(state);
+    const className = "state " + state;
+    if (stateNode.className !== className) stateNode.className = className;
+    setText(stateNode, statusLabel(state));
   }
 }
 
@@ -584,7 +671,6 @@ async function refreshCatalog() {
       return [statusKey(session), session];
     }));
     const nextSessions = [];
-    const nextNodes = [];
     const nextKeys = new Set();
 
     result.sessions.forEach(function(item) {
@@ -615,28 +701,13 @@ async function refreshCatalog() {
       session.status = normalizeStatus(item.status || statuses.get(key) || session.status || "done");
       statuses.set(key, session.status);
       nextSessions.push(session);
-      nextNodes.push(previous.has(key) ? itemNodes.get(key) || sessionItem(session) : sessionItem(session));
     });
 
     for (const [key] of previous) {
       if (!nextKeys.has(key)) statuses.delete(key);
     }
     currentSessions = nextSessions;
-    itemNodes.clear();
-    nextNodes.forEach(function(node, index) {
-      const key = statusKey(nextSessions[index]);
-      node.dataset.key = key;
-      itemNodes.set(key, node);
-    });
-    const list = byId("list");
-    if (!nextNodes.length) {
-      list.replaceChildren(emptyState("No sessions in this range"));
-    } else {
-      list.replaceChildren(...nextNodes);
-    }
-    restoreSessionDetail();
-    byId("count").textContent = nextSessions.length ? " " + nextSessions.length : "";
-    nextSessions.forEach(updateSessionItem);
+    applySessions(nextSessions, true);
   } catch (error) {
     console.warn("catalog refresh failed:", error);
   } finally {
@@ -943,8 +1014,8 @@ function setRefreshInterval(seconds) {
   refreshInterval = seconds;
   const catalogSeconds = Math.max(30, seconds * 6);
   byId("refreshInterval").value = String(seconds);
-  byId("refreshInterval").title = "Pull terminal output every " + seconds +
-    " seconds; scan session files every " + catalogSeconds + " seconds";
+  byId("refreshInterval").title = "每 " + seconds + " 秒刷新运行状态；每 " +
+    catalogSeconds + " 秒扫描会话文件";
   if (refreshTimer) clearInterval(refreshTimer);
   if (catalogRefreshTimer) {
     clearTimeout(catalogRefreshTimer);
