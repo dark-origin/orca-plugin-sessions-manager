@@ -20,34 +20,39 @@
       <button class="btn" id="refresh" title="Refresh">&#10227;</button>
     </div>
 
-    <div class="filters">
+    <button class="filter-toggle" id="filterToggle" aria-expanded="false" aria-controls="filters">
+      <span class="filter-toggle-chevron">›</span>
+      <span class="filter-toggle-name">筛选</span>
+      <span class="filter-toggle-summary" id="filterSummary"></span>
+    </button>
+    <div class="filters" id="filters">
       <div class="row">
-        <span class="label">Time</span>
+        <span class="label">时间</span>
         <div class="seg" id="range">
-          <button class="chip on" data-days="1">24h</button>
-          <button class="chip" data-days="3">3d</button>
-          <button class="chip" data-days="10">10d</button>
-          <button class="chip" data-days="20">20d</button>
-          <button class="chip" data-days="30">30d</button>
-          <button class="chip" data-days="0">All</button>
+          <button class="chip on" data-days="1">24小时</button>
+          <button class="chip" data-days="3">3天</button>
+          <button class="chip" data-days="10">10天</button>
+          <button class="chip" data-days="20">20天</button>
+          <button class="chip" data-days="30">30天</button>
+          <button class="chip" data-days="0">全部</button>
         </div>
       </div>
       <div class="row">
-        <span class="label">Agent</span>
+        <span class="label">智能体</span>
         <div class="seg" id="agent">
-          <button class="chip on" data-agent="all">All</button>
-          <button class="chip" data-agent="rpi">rpi</button>
-          <button class="chip" data-agent="codex">codex</button>
+          <button class="chip on" data-agent="all">全部</button>
+          <button class="chip" data-agent="rpi">RPI</button>
+          <button class="chip" data-agent="codex">Codex</button>
         </div>
       </div>
       <div class="row">
-        <span class="label">Status</span>
+        <span class="label">状态</span>
         <div class="seg" id="status">
-          <button class="chip on" data-status="all">All</button>
-          <button class="chip" data-status="working">Working</button>
-          <button class="chip" data-status="done">Done</button>
-          <button class="chip" data-status="failed">Failed</button>
-          <button class="chip" data-status="waiting">Waiting</button>
+          <button class="chip on" data-status="all">全部</button>
+          <button class="chip" data-status="working">运行中</button>
+          <button class="chip" data-status="done">已完成</button>
+          <button class="chip" data-status="failed">失败</button>
+          <button class="chip" data-status="waiting">等待中</button>
         </div>
       </div>
     </div>

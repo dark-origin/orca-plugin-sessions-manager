@@ -940,11 +940,37 @@ function selectChip(container, attribute, value) {
   });
 }
 
+function selectedChipLabel(container) {
+  const chip = container.querySelector(".chip.on");
+  return chip ? chip.textContent.trim() : "";
+}
+
+function updateFilterSummary() {
+  const summary = [
+    selectedChipLabel(byId("range")),
+    selectedChipLabel(byId("agent")),
+    selectedChipLabel(byId("status"))
+  ].filter(Boolean).join(" · ");
+  byId("filterSummary").textContent = summary;
+}
+
+function setFiltersOpen(open) {
+  const toggle = byId("filterToggle");
+  const filters = byId("filters");
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  filters.classList.toggle("open", open);
+}
+
+byId("filterToggle").addEventListener("click", function() {
+  setFiltersOpen(byId("filterToggle").getAttribute("aria-expanded") !== "true");
+});
+
 byId("range").addEventListener("click", function(event) {
   const chip = event.target.closest(".chip");
   if (!chip) return;
   days = Number(chip.dataset.days) || 0;
   selectChip(byId("range"), "days", days);
+  updateFilterSummary();
   load();
 });
 
@@ -953,6 +979,7 @@ byId("agent").addEventListener("click", function(event) {
   if (!chip) return;
   agentFilter = chip.dataset.agent;
   selectChip(byId("agent"), "agent", agentFilter);
+  updateFilterSummary();
   load();
 });
 
@@ -961,6 +988,7 @@ byId("status").addEventListener("click", function(event) {
   if (!chip) return;
   statusFilter = chip.dataset.status;
   selectChip(byId("status"), "status", statusFilter);
+  updateFilterSummary();
   load();
 });
 
@@ -1009,5 +1037,6 @@ window.orca.plugin.on("sessions.runtime", function(payload) {
   if (!document.hidden) applyAgentStatus(payload);
 });
 
+updateFilterSummary();
 load();
 setRefreshInterval(refreshInterval);
