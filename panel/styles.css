@@ -66,7 +66,6 @@ body {
 }
 #range.seg { grid-template-columns: repeat(6, 1fr); }
 #agent.seg { grid-template-columns: repeat(3, 1fr); }
-#status.seg { grid-template-columns: repeat(5, 1fr); }
 .chip {
   appearance: none; border: 0; background: transparent; color: var(--muted);
   height: 22px; border-radius: calc(var(--radius) - 2px); cursor: pointer;
@@ -78,6 +77,17 @@ body {
 }
 
 .list { flex: 1; overflow: auto; padding: 2px 8px 8px; scroll-behavior: auto; }
+.session-group {
+  display: flex; align-items: center; gap: 7px; margin: 12px 4px 6px;
+  color: var(--fg); font-size: 12px; font-weight: 650;
+}
+.session-group:first-child { margin-top: 4px; }
+.session-group::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.session-group.unread { color: var(--orca-destructive, #ef4444); }
+.group-count {
+  padding: 0 6px; border-radius: var(--radius); background: var(--soft);
+  color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums;
+}
 .item {
   position: relative; width: 100%; text-align: left; appearance: none; border: 1px solid transparent;
   background: var(--card); color: inherit; border-radius: var(--radius);

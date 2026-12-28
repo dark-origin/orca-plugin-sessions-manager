@@ -5,7 +5,6 @@ import { resolveMovedCwd } from "./src/workspace-paths.js";
 import { watchSessionFiles } from "./src/session-watcher.js";
 
 const AGENT_FILTERS = new Set(["all", "codex", "rpi"]);
-const STATUS_FILTERS = new Set(["all", "working", "done", "failed", "waiting"]);
 const SESSION_AGENTS = new Set(["codex", "rpi"]);
 const MAX_LIMIT = 1000;
 const workerDisposables = [];
@@ -24,15 +23,10 @@ function parseListQuery(input) {
   const days = daysValue > 0 ? daysValue : null;
   const agent = input?.agent ?? "all";
   if (!AGENT_FILTERS.has(agent)) throw new Error("unknown agent filter: " + agent);
-  const status = input?.status ?? "all";
-  if (!STATUS_FILTERS.has(status)) throw new Error("unknown status filter: " + status);
   return {
     limit,
-    days,
     cutoff: days ? Date.now() - days * 86400000 : 0,
-    agent,
-    status,
-    scanLimit: status === "all" ? limit : Math.min(Math.max(limit * 4, limit + 20), 2000)
+    agent
   };
 }
 
@@ -60,10 +54,6 @@ function scanSessions(agent, limit, cutoff) {
   return result;
 }
 
-function matchesStatus(session, status) {
-  return status === "all" || session.status === status;
-}
-
 function assertSessionRef(input) {
   if (!input || typeof input.id !== "string" || !input.id ||
       input.id.length > 200 || /\p{Cc}/u.test(input.id) ||
@@ -84,7 +74,9 @@ async function mergeOrcaHistory(orca, sessions) {
     local.hostId = historySession.hostId || null;
     local.running = Boolean(historySession.running);
     if (!local.title && historySession.title) local.title = historySession.title;
-    if (historySession.updatedAt) local.updatedAt = historySession.updatedAt;
+    if (historySession.updatedAt) {
+      local.updatedAt = Math.max(local.updatedAt || 0, historySession.updatedAt);
+    }
     if (historySession.messageCount != null) local.messageCount = historySession.messageCount;
   }
 }
@@ -146,7 +138,7 @@ export default function activate(orca) {
     const query = parseListQuery(input);
     let sessions = [];
     try {
-      sessions = await scanSessions(query.agent, query.scanLimit, query.cutoff);
+      sessions = await scanSessions(query.agent, query.limit, query.cutoff);
       orca.log("scan sessions: rpi=" +
         sessions.filter(session => session.agent === "rpi").length +
         " codex=" + sessions.filter(session => session.agent === "codex").length
@@ -176,14 +168,12 @@ export default function activate(orca) {
     await Promise.all(sessions.map(session => readStoredSessionState(orca, session)));
     applyRuntimeStatus(sessions, runningAgents, agentRuntime);
 
-    return sortByUpdated(sessions)
-      .filter(session => matchesStatus(session, query.status))
-      .slice(0, query.limit);
+    return sortByUpdated(sessions).slice(0, query.limit);
   });
 
   orca.panels.handle("sessions.catalog", async input => {
     const query = parseListQuery(input);
-    let sessions = await scanSessions(query.agent, query.scanLimit, query.cutoff);
+    const sessions = await scanSessions(query.agent, query.limit, query.cutoff);
     try {
       await mergeOrcaHistory(orca, sessions);
     } catch (error) {
@@ -203,9 +193,7 @@ export default function activate(orca) {
     applyRuntimeStatus(sessions, runningAgents, agentRuntime);
     return {
       available: true,
-      sessions: sortByUpdated(sessions)
-        .filter(session => matchesStatus(session, query.status))
-        .slice(0, query.limit)
+      sessions: sortByUpdated(sessions).slice(0, query.limit)
     };
   });
 

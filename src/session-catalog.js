@@ -145,7 +145,7 @@ function processRpiLine(cursor, line) {
       cursor.lastReplyAt = cursor.lastAssistantTs;
     }
   }
-  if (event.timestamp) cursor.lastTs = event.timestamp;
+  cursor.lastTs = eventTimestamp(event.timestamp) || cursor.lastTs;
 }
 
 function rpiSessionFromCursor(cursor, stat) {
@@ -153,15 +153,15 @@ function rpiSessionFromCursor(cursor, stat) {
   if (!header || header.kind !== "header" ||
       typeof header.id !== "string" || !header.id) return null;
   if (header.parentSessionId || header.legacyParentSessionPath) return null;
-  const lastTs = Number(cursor.lastTs) || Number(header.createdAt) || stat.mtimeMs;
+  const createdAt = Number(header.createdAt) || eventTimestamp(header.createdAt) || stat.mtimeMs;
   return {
     id: header.id,
     agent: "rpi",
     title: cursor.sessionName || cursor.firstUser || ("Session " + header.id.slice(0, 8)),
     cwd: header.cwd || null,
     workspaceId: null,
-    createdAt: header.createdAt,
-    updatedAt: lastTs,
+    createdAt,
+    updatedAt: cursor.lastTs || createdAt,
     messageCount: cursor.messageCount,
     running: false,
     source: "rpi",
