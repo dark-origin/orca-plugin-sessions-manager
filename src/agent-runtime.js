@@ -72,6 +72,21 @@ export function createAgentRuntime(orca) {
     }
   }
 
+  async function forgetTerminalMapping(agent, sessionId) {
+    const kind = storageAgentKind(agent);
+    const id = typeof sessionId === "string" ? sessionId : "";
+    if (!kind || !id) return false;
+    const key = "term:" + kind + ":" + id;
+    try {
+      await orca.storage.delete(key);
+      mappingCache.delete(key);
+      return true;
+    } catch (error) {
+      orca.log("terminal mapping delete failed: " + error.message);
+      return false;
+    }
+  }
+
   async function syncRunningSessionMappings(agents) {
     const inventory = Array.isArray(agents) ? agents : [];
     const liveByKey = new Map();
@@ -167,9 +182,11 @@ export function createAgentRuntime(orca) {
       for (const terminal of result.value.terminals) {
         const id = terminal?.id || terminal?.handle;
         if (!id) continue;
+        const terminalId = String(id);
         terminals.push({
           ...terminal,
-          id: String(id),
+          id: terminalId,
+          terminalId,
           workspaceId: workspaces[index].id,
           workspace: workspaces[index]
         });
@@ -191,12 +208,19 @@ export function createAgentRuntime(orca) {
     if (!open.complete) return;
     for (const session of sessions) {
       const matched = matchSessionTerminal(session, runningAgents, open.terminals);
-      const terminalFound = matched.liveTerminals.length > 0 ||
-        matched.knownTerminals.length > 0 ||
-        matched.titleMatches.length > 0 ||
-        matched.rpiTerminals.length > 0;
-      if (session.agent === "rpi" && matched.rpiTerminal) {
-        await rememberTerminalMapping(session.agent, session.id, matched.rpiTerminal.id);
+      let terminalFound;
+      if (session.agent === "rpi") {
+        terminalFound = matched.liveTerminals.length > 0 || Boolean(matched.rpiTerminal);
+        if (matched.rpiTerminal) {
+          await rememberTerminalMapping(session.agent, session.id, matched.rpiTerminal.id);
+        } else if (session.terminalId) {
+          await forgetTerminalMapping(session.agent, session.id);
+          session.terminalId = null;
+        }
+      } else {
+        terminalFound = matched.liveTerminals.length > 0 ||
+          matched.knownTerminals.length > 0 ||
+          matched.titleMatches.length > 0;
       }
       session.terminalClosed = !terminalFound;
     }
@@ -230,20 +254,6 @@ export function createAgentRuntime(orca) {
     if (terminal.length >= 8 && session.startsWith(terminal)) return "terminal-title-prefix";
     if (session.length >= 8 && terminal.startsWith(session)) return "session-title-prefix";
     return null;
-  }
-
-  function isRpiTerminalTitle(title) {
-    const value = normalizeTitle(title).replace(/^@\s*/, "");
-    return value === "rpi" || value.startsWith("rpi ") ||
-      Boolean(rpiSessionIdFromTitle(title));
-  }
-
-  function sameWorkspacePath(left, right) {
-    return Boolean(left && right && norm(left) === norm(right));
-  }
-
-  function terminalWorkspacePath(terminal) {
-    return terminal?.worktreePath || terminal?.workspace?.path || "";
   }
 
   function terminalAttachedToOtherSession(terminal, session, agents) {
@@ -292,16 +302,9 @@ export function createAgentRuntime(orca) {
     if (session.agent === "rpi") {
       const shortId = String(session.id || "").slice(0, 8);
       const rpiMatches = terminalList
-        .map(terminal => ({
-          terminal,
-          titleId: rpiSessionIdFromTitle(terminal.title),
-          isRpiTitle: isRpiTerminalTitle(terminal.title),
-          sameWorkspace: sameWorkspacePath(session.cwd, terminalWorkspacePath(terminal))
-        }))
-        .filter(item => (item.titleId || (item.isRpiTitle && item.sameWorkspace)) &&
+        .map(terminal => ({ terminal, titleId: rpiSessionIdFromTitle(terminal.title) }))
+        .filter(item => item.titleId &&
           !terminalAttachedToOtherSession(item.terminal, session, agentList));
-      const rpiWorkspaceMatches = rpiMatches.filter(item => item.sameWorkspace);
-      const rpiTerminals = [...new Set(rpiWorkspaceMatches.map(item => item.terminal))];
       rpiTerminal = rpiMatches.find(item => item.titleId === session.id)?.terminal ||
         rpiMatches.find(item => shortId && item.titleId === shortId &&
           knownIds.has(String(item.terminal.id)))?.terminal ||
@@ -315,7 +318,7 @@ export function createAgentRuntime(orca) {
         knownTerminals,
         titleMatches,
         rpiTerminal,
-        rpiTerminals
+        rpiTerminals: rpiTerminal ? [rpiTerminal] : []
       };
     }
 
@@ -476,7 +479,7 @@ export function createAgentRuntime(orca) {
     if (input.selectedTerminalId) {
       throw new Error("所选终端已失去会话关联，请重新选择。");
     }
-    if (matched.knownIds.length) {
+    if (matched.knownIds.length && input.agent !== "rpi") {
       report("按已知终端 ID 匹配", {
         known: matched.knownIds,
         found: matched.knownTerminals.map(terminal => ({
@@ -488,7 +491,7 @@ export function createAgentRuntime(orca) {
       });
       if (matched.knownTerminals.length === 1) {
         await rememberTerminalMapping(input.agent, input.id, matched.knownTerminals[0].id);
-        return matched.knownTerminals[0];
+        return { ...matched.knownTerminals[0], agent: input.agent };
       }
     }
     if (liveAgents.length > 1) {
@@ -518,7 +521,7 @@ export function createAgentRuntime(orca) {
       throw new Error("工作区查询不完整，请稍后重试。");
     }
 
-    if (matched.titleMatches.length === 1) {
+    if (input.agent !== "rpi" && matched.titleMatches.length === 1) {
       const { terminal, level } = matched.titleMatches[0];
       await rememberTerminalMapping(input.agent, input.id, terminal.id);
       report("按终端标题匹配", {
@@ -529,7 +532,7 @@ export function createAgentRuntime(orca) {
       });
       return terminal;
     }
-    if (matched.titleMatches.length > 1) {
+    if (input.agent !== "rpi" && matched.titleMatches.length > 1) {
       report("标题匹配多个终端，等待选择", {
         title: input.title,
         candidates: matched.titleMatches.map(item => ({

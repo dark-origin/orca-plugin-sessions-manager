@@ -137,6 +137,48 @@ function agentMatchesSession(agent, session) {
     (!agent.sessionId && session.agent === "rpi")));
 }
 
+function catalogSession(session) {
+  const message = value => String(value || "").slice(0, 3000);
+  const imageUrls = Array.isArray(session.imageUrls) ? session.imageUrls.slice(0, 8) : [];
+  const imagePaths = Array.isArray(session.imagePaths) ? session.imagePaths.slice(0, 8) : [];
+  return {
+    id: session.id,
+    agent: session.agent,
+    title: message(session.title),
+    cwd: session.cwd || null,
+    workspaceId: session.workspaceId || null,
+    branch: session.branch || null,
+    hostId: session.hostId || null,
+    createdAt: session.createdAt || 0,
+    updatedAt: session.updatedAt || 0,
+    messageCount: session.messageCount || 0,
+    running: session.running === true,
+    source: session.source || null,
+    replyCount: session.replyCount || 0,
+    lastReplyAt: session.lastReplyAt || null,
+    firstMessage: message(session.firstMessage),
+    lastUserMessage: message(session.lastUserMessage),
+    lastUserMessageFull: message(session.lastUserMessageFull || session.lastUserMessage),
+    lastAssistantMessage: message(session.lastAssistantMessage || session.lastMessage),
+    lastUserAt: session.lastUserAt || null,
+    lastAssistantAt: session.lastAssistantAt || null,
+    imageUrls,
+    imagePaths,
+    lastUserImageUrls: Array.isArray(session.lastUserImageUrls) ?
+      session.lastUserImageUrls.slice(0, 8) : [],
+    lastUserImagePaths: Array.isArray(session.lastUserImagePaths) ?
+      session.lastUserImagePaths.slice(0, 8) : [],
+    hasImage: session.hasImage === true,
+    readReplyCount: session.readReplyCount,
+    readStatus: session.readStatus,
+    terminalId: session.terminalId || null,
+    archived: session.archived === true,
+    status: session.status || null,
+    unread: session.unread === true,
+    terminalClosed: session.terminalClosed === true
+  };
+}
+
 export default function activate(orca) {
   orca.log("RPI Sessions plugin activated");
   const agentRuntime = createAgentRuntime(orca);
@@ -196,7 +238,7 @@ export default function activate(orca) {
       runningAgentsIncomplete
     );
 
-    const sorted = sortByUpdated(sessions).slice(0, query.limit);
+    const sorted = sortByUpdated(sessions).slice(0, query.limit).map(catalogSession);
     return sorted;
   });
 
@@ -237,7 +279,7 @@ export default function activate(orca) {
       workspacesTruncated || workspaceListIncomplete,
       runningAgentsIncomplete
     );
-    const sorted = sortByUpdated(sessions).slice(0, query.limit);
+    const sorted = sortByUpdated(sessions).slice(0, query.limit).map(catalogSession);
     return { available: true, sessions: sorted };
   });
 
