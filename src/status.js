@@ -59,6 +59,7 @@ export function resolveReadState(value, session = {}) {
 }
 
 export function isUnreadState(session) {
+  if (session?.status === "waiting") return true;
   if (!session || !UNREAD_STATUSES.has(session.status)) return false;
   if (session.readReplyCount === null) return false;
   const replyCount = Number.isSafeInteger(session.replyCount) ? session.replyCount : 0;

@@ -21,17 +21,11 @@
       <button class="btn" id="notifySettings" title="状态通知设置" aria-label="状态通知设置">&#128276;</button>
     </div>
 
-    <div class="filter-bar">
-      <button class="filter-toggle" id="filterToggle" aria-expanded="false" aria-controls="filters">
-        <span class="filter-toggle-chevron">›</span>
-        <span class="filter-toggle-name">筛选</span>
-        <span class="filter-toggle-summary" id="filterSummary"></span>
-      </button>
-      <label class="filter-check" title="隐藏对应终端已关闭的会话">
-        <input type="checkbox" id="hideClosedTerminals" aria-label="隐藏对应终端已关闭的会话" />
-        <span>隐藏已关闭</span>
-      </label>
-    </div>
+    <button class="filter-toggle" id="filterToggle" aria-expanded="false" aria-controls="filters">
+      <span class="filter-toggle-chevron">›</span>
+      <span class="filter-toggle-name">筛选</span>
+      <span class="filter-toggle-summary" id="filterSummary"></span>
+    </button>
     <div class="filters" id="filters">
       <div class="row">
         <span class="label">时间</span>

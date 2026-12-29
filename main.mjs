@@ -90,10 +90,11 @@ async function mergeOrcaHistory(orca, sessions) {
 
 async function readStoredSessionState(orca, session) {
   const keyPrefix = session.agent + ":" + session.id;
-  const [read, terminal, status] = await Promise.allSettled([
+  const [read, terminal, status, archive] = await Promise.allSettled([
     orca.storage.get("read:" + keyPrefix),
     orca.storage.get("term:" + keyPrefix),
-    orca.storage.get("status:" + keyPrefix)
+    orca.storage.get("status:" + keyPrefix),
+    orca.storage.get("archived:" + keyPrefix)
   ]);
   const readState = resolveReadState(read.value, session);
   session.readReplyCount = readState.readReplyCount;
@@ -104,6 +105,7 @@ async function readStoredSessionState(orca, session) {
   }
   const terminalValue = terminal.value;
   session.terminalId = typeof terminalValue === "string" && terminalValue ? terminalValue : null;
+  session.archived = archive.value === true;
   const storedStatus = status.value ? normalizeRuntimeStatus(status.value) : null;
   session.status = storedStatus === "working" ? null : storedStatus;
 }
@@ -274,6 +276,15 @@ export default function activate(orca) {
     if (status === "working") await orca.storage.delete(key);
     else await orca.storage.set(key, status);
     return { ok: true, status };
+  });
+
+  orca.panels.handle("sessions.setArchived", async input => {
+    assertSessionRef(input);
+    const archived = input.archived === true;
+    const key = "archived:" + input.agent + ":" + input.id;
+    if (archived) await orca.storage.set(key, true);
+    else await orca.storage.delete(key);
+    return { ok: true, archived };
   });
 
   orca.panels.handle("sessions.markRead", async input => {

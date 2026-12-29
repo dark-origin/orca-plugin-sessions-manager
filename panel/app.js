@@ -14,11 +14,10 @@ let catalogQueued = false;
 let catalogRefreshAfterLoad = false;
 let viewRevision = 0;
 let openingSession = null;
-let hideClosedTerminals = false;
 const statuses = new Map();
 let currentSessions = [];
 const itemNodes = new Map();
-const SESSION_GROUPS = ["unread", "working", "waiting", "done", "failed"];
+const SESSION_GROUPS = ["unread", "working", "waiting", "done", "failed", "archived"];
 const UNREAD_STATUSES = new Set(["done", "waiting", "failed"]);
 const groupHeadings = new Map();
 const collapsedGroups = new Set();
@@ -565,11 +564,18 @@ function positionSessionMenu(x, y) {
 }
 
 function openSessionMenu(session, x, y) {
+  const latest = currentSessions.find(function(entry) {
+    return statusKey(entry) === statusKey(session);
+  }) || session;
   const actions = [
-    { label: "复制 Session ID", value: session.id },
-    { label: "复制会话信息", value: sessionInfo(session) },
-    { label: "复制路径", value: session.cwd || "" },
-    { label: "复制名称", value: sessionName(session) }
+    { label: "复制 Session ID", value: latest.id },
+    { label: "复制会话信息", value: sessionInfo(latest) },
+    { label: "复制路径", value: latest.cwd || "" },
+    { label: "复制名称", value: sessionName(latest) },
+    {
+      label: latest.archived ? "取消归档" : "归档",
+      run: function() { return setSessionArchived(latest, !latest.archived); }
+    }
   ];
   sessionMenu.replaceChildren(...actions.map(function(action) {
     const button = element("button", null, action.label);
@@ -578,7 +584,8 @@ function openSessionMenu(session, x, y) {
     button.addEventListener("click", async function(event) {
       event.stopPropagation();
       try {
-        await copyText(action.value, action.label);
+        if (action.run) await action.run();
+        else await copyText(action.value, action.label);
       } catch (error) {
         console.error(error);
         logSession(action.label + "失败：" + (error.message || error), true);
@@ -591,6 +598,32 @@ function openSessionMenu(session, x, y) {
   sessionMenu.style.left = "0px";
   sessionMenu.style.top = "0px";
   positionSessionMenu(x, y);
+}
+
+async function setSessionArchived(session, archived) {
+  const key = statusKey(session);
+  const current = currentSessions.find(function(entry) {
+    return statusKey(entry) === key;
+  });
+  if (!current) return;
+  const previousArchived = current.archived === true;
+  const nextArchived = archived === true;
+  if (previousArchived === nextArchived) return;
+  current.archived = nextArchived;
+  refreshSessionGroups();
+  logSession((nextArchived ? "已归档：" : "已取消归档：") + sessionName(current));
+  try {
+    const result = await window.orca.plugin.request("sessions.setArchived", {
+      id: current.id,
+      agent: current.agent,
+      archived: nextArchived
+    });
+    if (result?.ok !== true) throw new Error("未收到归档确认");
+  } catch (error) {
+    current.archived = previousArchived;
+    refreshSessionGroups();
+    throw error;
+  }
 }
 
 async function copyText(value, label) {
@@ -638,24 +671,24 @@ function emptyState(title) {
 }
 
 function sessionGroup(session) {
+  if (session.archived) return "archived";
+  if (session.status === "waiting") return "unread";
   return session.unread ? "unread" : session.status;
 }
 
 function sessionDisplayGroup(session) {
+  if (session.archived) return "archived";
+  if (session.status === "waiting") return "unread";
   const key = statusKey(session);
   return key === pendingReadKey && UNREAD_STATUSES.has(session.status)
     ? "unread"
     : sessionGroup(session);
 }
 
-function visibleSessions(sessions) {
-  return hideClosedTerminals
-    ? sessions.filter(session => session.terminalClosed !== true)
-    : sessions;
-}
-
 function groupLabel(group) {
-  return group === "unread" ? "未读" : detailStatusLabel(group);
+  if (group === "unread") return "未读";
+  if (group === "archived") return "已归档";
+  return detailStatusLabel(group);
 }
 
 function toggleGroup(group) {
@@ -670,7 +703,7 @@ function toggleGroup(group) {
       if (session && sessionDisplayGroup(session) === group) collapseSessionDetail();
     }
   }
-  layoutSessionGroups(visibleSessions(currentSessions));
+  layoutSessionGroups(currentSessions);
 }
 
 function groupHeading(group, count) {
@@ -742,7 +775,6 @@ function layoutSessionGroups(sessions) {
 }
 
 function applySessions(sessions, retainNodes) {
-  sessions = visibleSessions(sessions);
   const list = byId("list");
   if (!sessions.length) {
     list.replaceChildren(emptyState("No sessions in this range"));
@@ -802,6 +834,10 @@ function updateUnreadBadge(session, node) {
 
 function updateUnreadState(session) {
   const state = normalizeStatus(session.status || statuses.get(statusKey(session)) || "done");
+  if (state === "waiting") {
+    session.unread = true;
+    return;
+  }
   const replyCount = Number.isSafeInteger(session.replyCount) ? session.replyCount : 0;
   const readReplyCount = Number.isSafeInteger(session.readReplyCount)
     ? session.readReplyCount
@@ -1483,8 +1519,7 @@ function selectedChipLabel(container) {
 function updateFilterSummary() {
   const summary = [
     selectedChipLabel(byId("range")),
-    selectedChipLabel(byId("agent")),
-    hideClosedTerminals ? "隐藏已关闭" : ""
+    selectedChipLabel(byId("agent"))
   ].filter(Boolean).join(" · ");
   byId("filterSummary").textContent = summary;
 }
@@ -1516,15 +1551,6 @@ byId("agent").addEventListener("click", function(event) {
   selectChip(byId("agent"), "agent", agentFilter);
   updateFilterSummary();
   load();
-});
-
-byId("hideClosedTerminals").addEventListener("change", function(event) {
-  hideClosedTerminals = event.target.checked === true;
-  updateFilterSummary();
-  const list = byId("list");
-  const scrollTop = list.scrollTop;
-  applySessions(currentSessions, true);
-  list.scrollTop = scrollTop;
 });
 
 byId("refresh").addEventListener("click", function() { load(); });
