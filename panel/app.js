@@ -27,7 +27,13 @@ let currentTerminalKey = "";
 let currentTerminalLoading = false;
 let currentTerminalQueued = false;
 let audioContext = null;
-let notifySettings = { enabled: true, volume: 0.7, webhookUrl: "" };
+let notifySettings = {
+  enabled: true,
+  volume: 0.7,
+  webhookUrl: "",
+  feishuAppId: "",
+  feishuAppSecret: ""
+};
 
 function byId(id) {
   return document.getElementById(id);
@@ -260,6 +266,9 @@ function currentSessionInput(session, traceId) {
 
 function sessionInfo(session) {
   const status = normalizeStatus(statuses.get(statusKey(session)) || session.status || "done");
+  const lastUserMessage = session.lastUserMessageFull || session.lastUserMessage ||
+    session.firstMessage || "";
+  const lastAssistantMessage = session.lastAssistantMessage || session.lastMessage || "";
   return JSON.stringify({
     id: session.id,
     agent: session.agent,
@@ -271,8 +280,8 @@ function sessionInfo(session) {
     createdAt: session.createdAt || null,
     updatedAt: session.updatedAt || null,
     messageCount: session.messageCount || 0,
-    lastUserMessage: session.lastUserMessage || session.firstMessage || "",
-    lastAssistantMessage: session.lastMessage || ""
+    lastUserMessage,
+    lastAssistantMessage
   }, null, 2);
 }
 
@@ -984,6 +993,12 @@ async function refreshCatalog() {
       session.title = item.title || session.title || item.firstMessage || id.slice(0, 8);
       session.firstMessage = item.firstMessage || session.firstMessage || "";
       session.lastUserMessage = item.lastUserMessage || session.lastUserMessage || "";
+      session.lastUserMessageFull = item.lastUserMessageFull || session.lastUserMessageFull || "";
+      session.lastAssistantMessage = item.lastAssistantMessage || session.lastAssistantMessage || "";
+      session.imageUrls = Array.isArray(item.imageUrls) ? item.imageUrls : session.imageUrls || [];
+      session.imagePaths = Array.isArray(item.imagePaths) ? item.imagePaths : session.imagePaths || [];
+      session.imageDataUrl = item.imageDataUrl || session.imageDataUrl || null;
+      session.hasImage = item.hasImage === true;
       session.lastUserAt = item.lastUserAt || session.lastUserAt || null;
       session.lastAssistantAt = item.lastAssistantAt || session.lastAssistantAt || null;
       session.updatedAt = item.updatedAt || item.createdAt || 0;
@@ -1193,10 +1208,14 @@ function syncNotifyDialog(settings) {
   const enabled = byId("notifyEnabled");
   const volume = byId("notifyVolume");
   const webhook = byId("notifyWebhook");
+  const appId = byId("notifyFeishuAppId");
+  const appSecret = byId("notifyFeishuAppSecret");
   const level = Number.isFinite(Number(settings.volume)) ? Number(settings.volume) : 0.7;
   if (enabled) enabled.checked = settings.enabled !== false;
   if (volume) volume.value = String(Math.round(level * 100));
   if (webhook) webhook.value = settings.webhookUrl || "";
+  if (appId) appId.value = settings.feishuAppId || "";
+  if (appSecret) appSecret.value = settings.feishuAppSecret || "";
   byId("notifyVolumeValue").textContent = formatNotifyVolume(level);
 }
 
@@ -1214,7 +1233,9 @@ async function loadNotifySettings() {
       notifySettings = {
         enabled: result.enabled !== false,
         volume: Number.isFinite(Number(result.volume)) ? Number(result.volume) : 0.7,
-        webhookUrl: typeof result.webhookUrl === "string" ? result.webhookUrl : ""
+        webhookUrl: typeof result.webhookUrl === "string" ? result.webhookUrl : "",
+        feishuAppId: typeof result.feishuAppId === "string" ? result.feishuAppId : "",
+        feishuAppSecret: typeof result.feishuAppSecret === "string" ? result.feishuAppSecret : ""
       };
     }
   } catch (error) {
@@ -1260,7 +1281,9 @@ byId("notifySave").addEventListener("click", async function() {
   const payload = {
     enabled: byId("notifyEnabled").checked,
     volume: Number(byId("notifyVolume").value) / 100,
-    webhookUrl: byId("notifyWebhook").value.trim()
+    webhookUrl: byId("notifyWebhook").value.trim(),
+    feishuAppId: byId("notifyFeishuAppId").value.trim(),
+    feishuAppSecret: byId("notifyFeishuAppSecret").value.trim()
   };
   setNotifyStatus("正在保存…", false);
   try {

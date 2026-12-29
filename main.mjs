@@ -14,6 +14,8 @@ let closeSessionWatcher = null;
 let notificationService = null;
 let backgroundNotifyTimer = null;
 let backgroundNotifyRunning = false;
+let backgroundNotifyQueued = false;
+let notificationScanTimer = null;
 
 function parseListQuery(input) {
   const limitValue = Number(input?.limit ?? MAX_LIMIT);
@@ -141,6 +143,7 @@ export default function activate(orca) {
   notificationService = createNotificationService(orca);
   closeSessionWatcher = watchSessionFiles(payload => {
     orca.panels.post("sessions.changed", payload);
+    scheduleNotificationScan(600);
   }, 30000);
 
   orca.panels.handle("sessions.list", async input => {
@@ -192,7 +195,6 @@ export default function activate(orca) {
     );
 
     const sorted = sortByUpdated(sessions).slice(0, query.limit);
-    notificationService.scheduleCheck(sorted);
     return sorted;
   });
 
@@ -232,7 +234,6 @@ export default function activate(orca) {
       runningAgentsIncomplete
     );
     const sorted = sortByUpdated(sessions).slice(0, query.limit);
-    notificationService.scheduleCheck(sorted);
     return { available: true, sessions: sorted };
   });
 
@@ -298,8 +299,21 @@ export default function activate(orca) {
     return "Refreshed";
   }));
 
+  function scheduleNotificationScan(delay) {
+    if (notificationScanTimer) clearTimeout(notificationScanTimer);
+    notificationScanTimer = setTimeout(() => {
+      notificationScanTimer = null;
+      scanNotificationSessions();
+    }, Number(delay) || 500);
+  }
+
   async function scanNotificationSessions() {
-    if (backgroundNotifyRunning) return;
+    const service = notificationService;
+    if (!service) return;
+    if (backgroundNotifyRunning) {
+      backgroundNotifyQueued = true;
+      return;
+    }
     backgroundNotifyRunning = true;
     try {
       const sessions = await scanSessions("all", MAX_LIMIT, 0);
@@ -329,11 +343,15 @@ export default function activate(orca) {
         workspacesTruncated,
         runningAgentsIncomplete
       );
-      await notificationService.scheduleCheck(sortByUpdated(sessions).slice(0, MAX_LIMIT));
+      await service.scheduleCheck(sortByUpdated(sessions).slice(0, MAX_LIMIT));
     } catch (error) {
       orca.log("background notification scan failed: " + error.message);
     } finally {
       backgroundNotifyRunning = false;
+      if (backgroundNotifyQueued) {
+        backgroundNotifyQueued = false;
+        scheduleNotificationScan(100);
+      }
     }
   }
 
@@ -363,10 +381,12 @@ export default function activate(orca) {
 
   workerDisposables.push(orca.events.on("agent.status.changed", payload => {
     orca.panels.post("sessions.runtime", payload);
+    scheduleNotificationScan(400);
   }));
 
   workerDisposables.push(orca.events.on("workspace.changed", payload => {
     orca.panels.post("sessions.changed", payload);
+    scheduleNotificationScan(600);
   }));
 }
 
@@ -388,4 +408,9 @@ export function deactivate() {
     clearInterval(backgroundNotifyTimer);
     backgroundNotifyTimer = null;
   }
+  if (notificationScanTimer) {
+    clearTimeout(notificationScanTimer);
+    notificationScanTimer = null;
+  }
+  backgroundNotifyQueued = false;
 }

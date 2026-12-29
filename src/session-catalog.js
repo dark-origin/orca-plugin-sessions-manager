@@ -8,6 +8,92 @@ const sessionCursors = new Map();
 const codexTitleCache = {};
 const codexTitleCursor = createSessionCursor();
 const MAX_READ_BYTES = 4 * 1024 * 1024;
+const MAX_MESSAGE_LENGTH = 4000;
+const MAX_INLINE_IMAGE_LENGTH = 8 * 1024 * 1024;
+
+function normalizeContentText(value) {
+  return String(value || "").replace(/\r\n?/g, "\n").trim();
+}
+
+function cleanMessageText(value) {
+  return normalizeContentText(String(value || "")
+    .replace(/<image\b[^>]*>\s*/gi, "")
+    .replace(/\s*<\/image>/gi, ""));
+}
+
+function extractMessageText(content) {
+  if (typeof content === "string") return normalizeContentText(content);
+  if (!Array.isArray(content)) return "";
+  return normalizeContentText(content
+    .filter(item => item && (item.type === "text" ||
+      item.type === "input_text" || item.type === "output_text"))
+    .map(item => item.text)
+    .filter(text => typeof text === "string")
+    .join("\n"));
+}
+
+function extractImageSources(content, text) {
+  const urls = [];
+  const paths = [];
+  const dataUrls = [];
+  const add = value => {
+    if (typeof value !== "string" || !value) return;
+    const source = value.trim();
+    if (/^https?:\/\//i.test(source)) {
+      if (!urls.includes(source)) urls.push(source);
+      return;
+    }
+    if (/^data:image\//i.test(source)) {
+      if (!dataUrls.includes(source)) dataUrls.push(source);
+      return;
+    }
+    if (/^[a-zA-Z]:[\\/]|^\//.test(source) && !paths.includes(source)) paths.push(source);
+  };
+  if (Array.isArray(content)) {
+    for (const item of content) {
+      if (item?.type === "input_image") add(item.image_url);
+      if (item?.type === "image") add(item.image_url || item.url);
+      if (item?.type === "image" && typeof item.data === "string") {
+        add(item.mimeType
+          ? "data:" + item.mimeType + ";base64," + item.data
+          : "data:image/png;base64," + item.data);
+      }
+    }
+  }
+  const markdownPattern = /!\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
+  let match;
+  while ((match = markdownPattern.exec(String(text || ""))) !== null) add(match[1]);
+  const pathPattern = /<image\b[^>]*\bpath="([^"]+)"/gi;
+  while ((match = pathPattern.exec(String(text || ""))) !== null) add(match[1]);
+  return { urls, paths, dataUrls };
+}
+
+function applyMessageImages(cursor, role, images) {
+  const lastDataUrl = images.dataUrls[images.dataUrls.length - 1] || null;
+  const inlineDataUrl = lastDataUrl && lastDataUrl.length <= MAX_INLINE_IMAGE_LENGTH
+    ? lastDataUrl
+    : null;
+  const hasImages = images.urls.length > 0 ||
+    images.paths.length > 0 ||
+    images.dataUrls.length > 0;
+  if (role === "user" && hasImages) {
+    cursor.lastUserImageUrls = images.urls.slice(-8);
+    cursor.lastUserImagePaths = images.paths.slice(-8);
+    cursor.lastUserImageDataUrl = inlineDataUrl;
+    cursor.hasUserImage = true;
+  }
+  const hasUserImage = Boolean(cursor.lastUserImageUrls.length ||
+    cursor.lastUserImagePaths.length || cursor.lastUserImageDataUrl ||
+    cursor.hasUserImage);
+  if (role === "assistant" && hasUserImage) return;
+  if (images.urls.length) {
+    cursor.imageUrls = [...new Set([...cursor.imageUrls, ...images.urls])].slice(-8);
+  }
+  if (images.paths.length) {
+    cursor.imagePaths = [...new Set([...cursor.imagePaths, ...images.paths])].slice(-8);
+  }
+  if (inlineDataUrl) cursor.imageDataUrl = inlineDataUrl;
+}
 
 async function readCodexTitles() {
   const indexPath = path.join(os.homedir(), ".codex", "session_index.jsonl");
@@ -39,14 +125,23 @@ function createSessionCursor() {
     currentCwd: null,
     firstUser: null,
     lastMessage: null,
+    lastAssistantMessage: null,
     lastUser: null,
+    lastUserFull: null,
     messageCount: 0,
     replyCount: 0,
     lastReplyAt: null,
     lastTs: null,
     lastUserTs: null,
     lastAssistantTs: null,
-    sessionName: null
+    sessionName: null,
+    imageUrls: [],
+    imagePaths: [],
+    imageDataUrl: null,
+    hasUserImage: false,
+    lastUserImageUrls: [],
+    lastUserImagePaths: [],
+    lastUserImageDataUrl: null
   };
 }
 
@@ -99,7 +194,9 @@ function resetRpiCursor(cursor) {
   cursor.header = null;
   cursor.firstUser = null;
   cursor.lastMessage = null;
+  cursor.lastAssistantMessage = null;
   cursor.lastUser = null;
+  cursor.lastUserFull = null;
   cursor.messageCount = 0;
   cursor.replyCount = 0;
   cursor.lastReplyAt = null;
@@ -107,6 +204,13 @@ function resetRpiCursor(cursor) {
   cursor.lastUserTs = null;
   cursor.lastAssistantTs = null;
   cursor.sessionName = null;
+  cursor.imageUrls = [];
+  cursor.imagePaths = [];
+  cursor.imageDataUrl = null;
+  cursor.hasUserImage = false;
+  cursor.lastUserImageUrls = [];
+  cursor.lastUserImagePaths = [];
+  cursor.lastUserImageDataUrl = null;
 }
 
 function eventTimestamp(value) {
@@ -128,17 +232,22 @@ function processRpiLine(cursor, line) {
   }
   if (event.kind !== "entry" || !event.message?.role) return;
   cursor.messageCount++;
-  const content = typeof event.message.content === "string" ? event.message.content : "";
+  const rawText = extractMessageText(event.message.content);
+  const images = extractImageSources(event.message.content, rawText);
+  const content = cleanMessageText(rawText);
+  applyMessageImages(cursor, event.message.role, images);
   if (event.message.role === "user" && !cursor.firstUser && content.length > 2 &&
     !content.startsWith("Windows PowerShell") && isMeaningfulUserText(content)) {
-    cursor.firstUser = content.slice(0, 500);
+    cursor.firstUser = content.slice(0, MAX_MESSAGE_LENGTH);
   }
   if (event.message.role === "user" && content.length > 2 && isMeaningfulUserText(content)) {
     cursor.lastUser = content.slice(0, 300);
+    cursor.lastUserFull = content.slice(0, MAX_MESSAGE_LENGTH);
     cursor.lastUserTs = eventTimestamp(event.timestamp);
   }
   if (event.message.role === "assistant" && content.length > 0) {
     cursor.lastMessage = content.slice(0, 300);
+    cursor.lastAssistantMessage = content.slice(0, MAX_MESSAGE_LENGTH);
     cursor.lastAssistantTs = eventTimestamp(event.timestamp);
     if (content.trim()) {
       cursor.replyCount++;
@@ -169,7 +278,18 @@ function rpiSessionFromCursor(cursor, stat) {
     lastReplyAt: cursor.lastReplyAt,
     firstMessage: cursor.firstUser,
     lastMessage: cursor.lastMessage,
+    lastAssistantMessage: cursor.lastAssistantMessage,
     lastUserMessage: cursor.lastUser,
+    lastUserMessageFull: cursor.lastUserFull,
+    imageUrls: [...cursor.imageUrls],
+    imagePaths: [...cursor.imagePaths],
+    imageDataUrl: cursor.imageDataUrl,
+    lastUserImageUrls: [...cursor.lastUserImageUrls],
+    lastUserImagePaths: [...cursor.lastUserImagePaths],
+    lastUserImageDataUrl: cursor.lastUserImageDataUrl,
+    hasImage: Boolean(cursor.hasUserImage || cursor.lastUserImageUrls.length ||
+      cursor.lastUserImagePaths.length ||
+      cursor.lastUserImageDataUrl),
     lastUserAt: cursor.lastUserTs,
     lastAssistantAt: cursor.lastAssistantTs
   };
@@ -180,13 +300,22 @@ function resetCodexCursor(cursor) {
   cursor.currentCwd = null;
   cursor.firstUser = null;
   cursor.lastMessage = null;
+  cursor.lastAssistantMessage = null;
   cursor.lastUser = null;
+  cursor.lastUserFull = null;
   cursor.messageCount = 0;
   cursor.replyCount = 0;
   cursor.lastReplyAt = null;
   cursor.lastTs = null;
   cursor.lastUserTs = null;
   cursor.lastAssistantTs = null;
+  cursor.imageUrls = [];
+  cursor.imagePaths = [];
+  cursor.imageDataUrl = null;
+  cursor.hasUserImage = false;
+  cursor.lastUserImageUrls = [];
+  cursor.lastUserImagePaths = [];
+  cursor.lastUserImageDataUrl = null;
 }
 
 function processCodexLine(cursor, line) {
@@ -203,23 +332,27 @@ function processCodexLine(cursor, line) {
   }
   if (event.type !== "response_item" || !event.payload?.role) return;
   const item = event.payload;
-  const texts = Array.isArray(item.content) ? item.content : [];
-  const text = texts
-    .filter(item => item.type === "input_text" || item.type === "output_text")
-    .map(item => item.text)
-    .join(" ");
+  const rawText = extractMessageText(item.content);
+  const images = extractImageSources(item.content, rawText);
+  const text = cleanMessageText(rawText);
+  applyMessageImages(cursor, item.role, images);
   cursor.messageCount++;
   if (item.role === "user" && !cursor.firstUser && text.length > 2 && isMeaningfulUserText(text)) {
-    cursor.firstUser = text.slice(0, 500);
+    cursor.firstUser = text.slice(0, MAX_MESSAGE_LENGTH);
   }
   if (item.role === "user" && text.length > 2 && isMeaningfulUserText(text)) {
     cursor.lastUser = text.slice(0, 300);
+    cursor.lastUserFull = text.slice(0, MAX_MESSAGE_LENGTH);
     cursor.lastUserTs = eventTimestamp(event.timestamp);
   }
   if (item.role === "assistant" && text.length > 0) {
-    cursor.lastMessage = text.slice(0, 300);
-    cursor.lastAssistantTs = eventTimestamp(event.timestamp);
-    if (text.trim() && (!item.phase || item.phase === "final_answer")) {
+    const isFinal = !item.phase || item.phase === "final_answer";
+    if (isFinal) {
+      cursor.lastMessage = text.slice(0, 300);
+      cursor.lastAssistantMessage = text.slice(0, MAX_MESSAGE_LENGTH);
+      cursor.lastAssistantTs = eventTimestamp(event.timestamp);
+    }
+    if (text.trim() && isFinal) {
       cursor.replyCount++;
       cursor.lastReplyAt = cursor.lastAssistantTs;
     }
@@ -246,7 +379,18 @@ function codexSessionFromCursor(cursor, stat) {
     lastReplyAt: cursor.lastReplyAt,
     firstMessage: cursor.firstUser,
     lastMessage: cursor.lastMessage,
+    lastAssistantMessage: cursor.lastAssistantMessage,
     lastUserMessage: cursor.lastUser,
+    lastUserMessageFull: cursor.lastUserFull,
+    imageUrls: [...cursor.imageUrls],
+    imagePaths: [...cursor.imagePaths],
+    imageDataUrl: cursor.imageDataUrl,
+    lastUserImageUrls: [...cursor.lastUserImageUrls],
+    lastUserImagePaths: [...cursor.lastUserImagePaths],
+    lastUserImageDataUrl: cursor.lastUserImageDataUrl,
+    hasImage: Boolean(cursor.hasUserImage || cursor.lastUserImageUrls.length ||
+      cursor.lastUserImagePaths.length ||
+      cursor.lastUserImageDataUrl),
     lastUserAt: cursor.lastUserTs,
     lastAssistantAt: cursor.lastAssistantTs
   };

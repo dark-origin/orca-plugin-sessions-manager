@@ -94,6 +94,14 @@
         <span>飞书 Webhook</span>
         <input type="url" id="notifyWebhook" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
       </label>
+      <label class="notify-field">
+        <span>飞书应用 App ID（可选，用于上传图片）</span>
+        <input type="text" id="notifyFeishuAppId" autocomplete="off" placeholder="cli_..." />
+      </label>
+      <label class="notify-field">
+        <span>飞书应用 App Secret（可选，用于上传图片）</span>
+        <input type="password" id="notifyFeishuAppSecret" autocomplete="off" placeholder="仅用于获取 tenant_access_token" />
+      </label>
       <div class="notify-actions">
         <button class="btn" type="button" id="notifyTestSound">测试提示音</button>
         <button class="btn" type="button" id="notifyTest">测试发送</button>
