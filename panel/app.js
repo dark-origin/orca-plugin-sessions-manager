@@ -20,7 +20,8 @@ const itemNodes = new Map();
 const SESSION_GROUPS = ["unread", "working", "waiting", "done", "failed", "archived"];
 const UNREAD_STATUSES = new Set(["done", "waiting", "failed"]);
 const groupHeadings = new Map();
-const collapsedGroups = new Set();
+const COLLAPSED_GROUPS_KEY = "rpi-sessions:collapsedGroups";
+const collapsedGroups = loadCollapsedGroups();
 let pendingReadKey = "";
 let readGroupTimer = null;
 let currentTerminal = null;
@@ -670,6 +671,25 @@ function emptyState(title) {
   return node;
 }
 
+function loadCollapsedGroups() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(COLLAPSED_GROUPS_KEY) || "[]");
+    if (!Array.isArray(stored)) return [];
+    return new Set(stored.filter(group => SESSION_GROUPS.includes(group)));
+  } catch (error) {
+    console.warn("collapsed groups restore failed:", error);
+    return [];
+  }
+}
+
+function saveCollapsedGroups() {
+  try {
+    localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify([...collapsedGroups]));
+  } catch (error) {
+    console.warn("collapsed groups save failed:", error);
+  }
+}
+
 function sessionGroup(session) {
   if (session.archived) return "archived";
   if (session.status === "waiting") return "unread";
@@ -703,6 +723,7 @@ function toggleGroup(group) {
       if (session && sessionDisplayGroup(session) === group) collapseSessionDetail();
     }
   }
+  saveCollapsedGroups();
   layoutSessionGroups(currentSessions);
 }
 
