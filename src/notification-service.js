@@ -7,8 +7,6 @@ import {
 
 const SETTINGS_KEY = "notify:settings";
 const STATE_KEY = "notify:state";
-const DEFAULT_WEBHOOK_URL =
-  "https://open.feishu.cn/open-apis/bot/v2/hook/59b1af64-3413-4785-9635-0402951ed380";
 const DEFAULT_VOLUME = 0.7;
 const MAX_STATE_ENTRIES = 4000;
 const WEBHOOK_TIMEOUT_MS = 8000;
@@ -22,7 +20,7 @@ const NOTIFIABLE_STATUSES = new Set(["done", "waiting", "failed"]);
 const DEFAULT_NOTIFICATION_SETTINGS = Object.freeze({
   enabled: true,
   volume: DEFAULT_VOLUME,
-  webhookUrl: DEFAULT_WEBHOOK_URL,
+  webhookUrl: "",
   feishuAppId: "",
   feishuAppSecret: ""
 });

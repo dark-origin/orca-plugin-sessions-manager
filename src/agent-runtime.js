@@ -194,7 +194,10 @@ export function createAgentRuntime(orca) {
       const terminalFound = matched.liveTerminals.length > 0 ||
         matched.knownTerminals.length > 0 ||
         matched.titleMatches.length > 0 ||
-        Boolean(matched.rpiTerminal);
+        matched.rpiTerminals.length > 0;
+      if (session.agent === "rpi" && matched.rpiTerminal) {
+        await rememberTerminalMapping(session.agent, session.id, matched.rpiTerminal.id);
+      }
       session.terminalClosed = !terminalFound;
     }
   }
@@ -227,6 +230,20 @@ export function createAgentRuntime(orca) {
     if (terminal.length >= 8 && session.startsWith(terminal)) return "terminal-title-prefix";
     if (session.length >= 8 && terminal.startsWith(session)) return "session-title-prefix";
     return null;
+  }
+
+  function isRpiTerminalTitle(title) {
+    const value = normalizeTitle(title).replace(/^@\s*/, "");
+    return value === "rpi" || value.startsWith("rpi ") ||
+      Boolean(rpiSessionIdFromTitle(title));
+  }
+
+  function sameWorkspacePath(left, right) {
+    return Boolean(left && right && norm(left) === norm(right));
+  }
+
+  function terminalWorkspacePath(terminal) {
+    return terminal?.worktreePath || terminal?.workspace?.path || "";
   }
 
   function terminalAttachedToOtherSession(terminal, session, agents) {
@@ -277,14 +294,29 @@ export function createAgentRuntime(orca) {
       const rpiMatches = terminalList
         .map(terminal => ({
           terminal,
-          titleId: rpiSessionIdFromTitle(terminal.title)
+          titleId: rpiSessionIdFromTitle(terminal.title),
+          isRpiTitle: isRpiTerminalTitle(terminal.title),
+          sameWorkspace: sameWorkspacePath(session.cwd, terminalWorkspacePath(terminal))
         }))
-        .filter(item => item.titleId &&
+        .filter(item => (item.titleId || (item.isRpiTitle && item.sameWorkspace)) &&
           !terminalAttachedToOtherSession(item.terminal, session, agentList));
+      const rpiWorkspaceMatches = rpiMatches.filter(item => item.sameWorkspace);
+      const rpiTerminals = [...new Set(rpiWorkspaceMatches.map(item => item.terminal))];
       rpiTerminal = rpiMatches.find(item => item.titleId === session.id)?.terminal ||
         rpiMatches.find(item => shortId && item.titleId === shortId &&
           knownIds.has(String(item.terminal.id)))?.terminal ||
         null;
+      return {
+        sessionIdAgents,
+        sessionAgents,
+        liveById,
+        liveTerminals,
+        knownIds: [...knownIds],
+        knownTerminals,
+        titleMatches,
+        rpiTerminal,
+        rpiTerminals
+      };
     }
 
     return {
@@ -295,7 +327,8 @@ export function createAgentRuntime(orca) {
       knownIds: [...knownIds],
       knownTerminals,
       titleMatches,
-      rpiTerminal
+      rpiTerminal,
+      rpiTerminals: []
     };
   }
 

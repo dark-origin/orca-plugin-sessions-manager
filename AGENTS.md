@@ -12,7 +12,8 @@
 | `src/session-watcher.js` | 轮询会话文件并派发变更事件 |
 | `src/workspace-paths.js` | 解析已迁移的 `cwd` 路径，读取终端布局 |
 | `src/status.js` | 归一化状态字符串，过滤非消息类的用户文本 |
-| `panel/` | 侧边栏 UI：`index.html`、`app.js`、`markdown.js`（零依赖渲染器）、`styles.css`、`logos/` |
+| `src/notification-service.js` | 通知设置读写（`orca.storage` 的 `notify:settings` / `notify:state`）、提示音与飞书 Webhook 卡片推送、图片上传 |
+| `panel/` | 侧边栏 UI：`index.html`、`app.js`、`markdown.js`（零依赖渲染器）、`styles.css`、`logos/`；「任务状态通知」对话框位于 `index.html` 与 `app.js` |
 | `orca-plugin.json` | 清单文件，声明面板、命令、事件与所需能力 |
 
 ## 命令
@@ -81,6 +82,8 @@ if (!layoutAvailable) return { ok: true, focusDeferred: true };
 - 会话消息来自 agent 历史文件，一律视为不可信文本。
 - 渲染只能走 `SessionMarkdown.render`，它会转义 HTML 并把链接限制在 `http`、`https`、`mailto`。
 - 禁止用 `innerHTML` 直接拼接消息内容，禁止把完整消息体写入会话日志。
+- 禁止在源码、清单或测试中硬编码 Webhook 地址、飞书 `App Secret` 等凭证；通知配置只能由用户在面板填写，并持久化到 `orca.storage` 的 `notify:settings`。
+- 飞书通知会外发会话标题、工作目录、消息摘要与图片，新增或修改通知负载时不得扩大外发字段范围。
 
 ## 测试与验证
 
