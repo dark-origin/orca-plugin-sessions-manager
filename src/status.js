@@ -1,3 +1,5 @@
+export const UNREAD_STATUSES = new Set(["done", "waiting", "failed"]);
+
 export function norm(path) {
   return path ? path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() : "";
 }
@@ -32,4 +34,39 @@ export function isMeaningfulUserText(text) {
     value.startsWith("<turn_aborted>") ||
     value.startsWith("Side conversation boundary.")
   );
+}
+
+export function resolveReadState(value, session = {}) {
+  if (value && typeof value === "object") {
+    if (Number.isSafeInteger(value.replyCount)) {
+      return {
+        readReplyCount: Math.max(0, value.replyCount),
+        readStatus: value.status ? normalizeRuntimeStatus(value.status) : "done"
+      };
+    }
+    return { readReplyCount: 0, readStatus: null };
+  }
+  const readAt = Number(value);
+  if (!Number.isFinite(readAt) || readAt <= 0) {
+    return { readReplyCount: 0, readStatus: null };
+  }
+  const replyCount = Number.isSafeInteger(session.replyCount) ? session.replyCount : 0;
+  const lastReplyAt = Number(session.lastReplyAt) || 0;
+  return {
+    readReplyCount: lastReplyAt > 0 && lastReplyAt <= readAt ? replyCount : 0,
+    readStatus: "done"
+  };
+}
+
+export function isUnreadState(session) {
+  if (!session || !UNREAD_STATUSES.has(session.status)) return false;
+  if (session.readReplyCount === null) return false;
+  const replyCount = Number.isSafeInteger(session.replyCount) ? session.replyCount : 0;
+  const readReplyCount = Number.isSafeInteger(session.readReplyCount)
+    ? session.readReplyCount
+    : 0;
+  const neverReadNeedsAttention = session.readStatus == null &&
+    (session.status === "waiting" || session.status === "failed");
+  const statusChanged = session.readStatus != null && session.readStatus !== session.status;
+  return replyCount > readReplyCount || statusChanged || neverReadNeedsAttention;
 }

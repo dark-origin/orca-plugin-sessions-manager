@@ -14,10 +14,12 @@ let catalogQueued = false;
 let catalogRefreshAfterLoad = false;
 let viewRevision = 0;
 let openingSession = null;
+let hideClosedTerminals = false;
 const statuses = new Map();
 let currentSessions = [];
 const itemNodes = new Map();
 const SESSION_GROUPS = ["unread", "working", "waiting", "done", "failed"];
+const UNREAD_STATUSES = new Set(["done", "waiting", "failed"]);
 const groupHeadings = new Map();
 const collapsedGroups = new Set();
 let pendingReadKey = "";
@@ -529,16 +531,18 @@ function sessionItem(session) {
     event.preventDefault();
     event.stopPropagation();
     if (event.detail > 1) return;
-    markSessionRead(session, true);
-    openSession(session, item);
+    const latest = currentSessions.find(entry => statusKey(entry) === statusKey(session)) || session;
+    markSessionRead(latest, true);
+    openSession(latest, item);
   });
   item.addEventListener("keydown", function(event) {
     if (event.target !== item) return;
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
     event.stopPropagation();
-    markSessionRead(session, true);
-    openSession(session, item);
+    const latest = currentSessions.find(entry => statusKey(entry) === statusKey(session)) || session;
+    markSessionRead(latest, true);
+    openSession(latest, item);
   });
   item.addEventListener("contextmenu", function(event) {
     event.preventDefault();
@@ -639,7 +643,15 @@ function sessionGroup(session) {
 
 function sessionDisplayGroup(session) {
   const key = statusKey(session);
-  return key === pendingReadKey && session.status === "done" ? "unread" : sessionGroup(session);
+  return key === pendingReadKey && UNREAD_STATUSES.has(session.status)
+    ? "unread"
+    : sessionGroup(session);
+}
+
+function visibleSessions(sessions) {
+  return hideClosedTerminals
+    ? sessions.filter(session => session.terminalClosed !== true)
+    : sessions;
 }
 
 function groupLabel(group) {
@@ -658,7 +670,7 @@ function toggleGroup(group) {
       if (session && sessionDisplayGroup(session) === group) collapseSessionDetail();
     }
   }
-  layoutSessionGroups(currentSessions);
+  layoutSessionGroups(visibleSessions(currentSessions));
 }
 
 function groupHeading(group, count) {
@@ -730,6 +742,7 @@ function layoutSessionGroups(sessions) {
 }
 
 function applySessions(sessions, retainNodes) {
+  sessions = visibleSessions(sessions);
   const list = byId("list");
   if (!sessions.length) {
     list.replaceChildren(emptyState("No sessions in this range"));
@@ -788,17 +801,35 @@ function updateUnreadBadge(session, node) {
 }
 
 function updateUnreadState(session) {
-  session.unread = session.status === "done" && session.readReplyCount !== null &&
-    session.replyCount > session.readReplyCount;
+  const state = normalizeStatus(session.status || statuses.get(statusKey(session)) || "done");
+  const replyCount = Number.isSafeInteger(session.replyCount) ? session.replyCount : 0;
+  const readReplyCount = Number.isSafeInteger(session.readReplyCount)
+    ? session.readReplyCount
+    : 0;
+  const neverReadNeedsAttention = session.readStatus == null &&
+    (state === "waiting" || state === "failed");
+  const statusChanged = session.readStatus != null && session.readStatus !== state;
+  session.unread = session.readReplyCount !== null &&
+    UNREAD_STATUSES.has(state) &&
+    (replyCount > readReplyCount || statusChanged || neverReadNeedsAttention);
 }
 
 function mergeReadState(session, snapshot, previous = session) {
+  const previousCount = Number.isSafeInteger(previous?.readReplyCount)
+    ? previous.readReplyCount
+    : 0;
+  const snapshotCount = Number.isSafeInteger(snapshot.readReplyCount)
+    ? snapshot.readReplyCount
+    : null;
   session.replyCount = snapshot.replyCount;
-  if (snapshot.readReplyCount === null) {
+  if (snapshotCount === null) {
     session.readReplyCount = previous?.readReplyCount ?? null;
   } else {
-    session.readReplyCount = Math.max(previous?.readReplyCount || 0, snapshot.readReplyCount || 0);
+    session.readReplyCount = Math.max(previousCount, snapshotCount);
   }
+  session.readStatus = snapshotCount !== null && snapshotCount < previousCount
+    ? previous?.readStatus ?? snapshot.readStatus ?? null
+    : snapshot.readStatus ?? previous?.readStatus ?? null;
   updateUnreadState(session);
 }
 
@@ -852,14 +883,15 @@ function updateSessionStatus(session, state) {
   statuses.set(statusKey(session), state);
   updateUnreadState(session);
   const item = itemNodes.get(statusKey(session));
-  if (!item) return false;
-  updateUnreadBadge(session, item);
-  syncSessionDetail(session);
-  const stateNode = item.querySelector(".state");
-  if (stateNode) {
-    const className = "state " + state;
-    if (stateNode.className !== className) stateNode.className = className;
-    setText(stateNode, statusLabel(state));
+  if (item) {
+    updateUnreadBadge(session, item);
+    syncSessionDetail(session);
+    const stateNode = item.querySelector(".state");
+    if (stateNode) {
+      const className = "state " + state;
+      if (stateNode.className !== className) stateNode.className = className;
+      setText(stateNode, statusLabel(state));
+    }
   }
   return previousGroup !== sessionGroup(session);
 }
@@ -1140,8 +1172,8 @@ window.orca.plugin.on("sessions.progress", function(event) {
 });
 
 function refreshSessionGroups() {
-  if (!loading && currentSessions.length && byId("list").querySelector(".item")) {
-    layoutSessionGroups(currentSessions);
+  if (!loading && currentSessions.length) {
+    applySessions(currentSessions, true);
   }
 }
 
@@ -1152,9 +1184,10 @@ function moveReadSession() {
   refreshSessionGroups();
 }
 
-function setReadCount(session, count, deferMove = false) {
+function setReadCount(session, count, deferMove = false, readStatus) {
   const previousGroup = sessionGroup(session);
   session.readReplyCount = count;
+  session.readStatus = readStatus === undefined ? session.status : readStatus;
   updateUnreadState(session);
   const key = statusKey(session);
   const item = itemNodes.get(key);
@@ -1171,28 +1204,38 @@ function setReadCount(session, count, deferMove = false) {
 }
 
 async function markSessionRead(session, deferMove) {
-  const replyCount = session.replyCount;
-  if (!replyCount || replyCount <= session.readReplyCount) return;
+  const replyCount = Number.isSafeInteger(session.replyCount) ? session.replyCount : 0;
+  const status = normalizeStatus(session.status || "done");
+  const readReplyCount = Number.isSafeInteger(session.readReplyCount)
+    ? session.readReplyCount
+    : 0;
+  const alreadyRead = session.readReplyCount !== null &&
+    session.readStatus === status &&
+    replyCount <= readReplyCount;
+  if (alreadyRead) return;
   const key = statusKey(session);
   const previousCount = session.readReplyCount;
-  setReadCount(session, replyCount, deferMove);
+  const previousStatus = session.readStatus;
+  setReadCount(session, replyCount, deferMove, status);
   try {
     const result = await window.orca.plugin.request("sessions.markRead", {
       id: session.id,
       agent: session.agent,
-      replyCount
+      replyCount,
+      status
     });
     if (!result?.ok || !Number.isSafeInteger(result.replyCount) || result.replyCount < replyCount) {
       throw new Error("未收到已读确认");
     }
     const current = currentSessions.find(entry => statusKey(entry) === key);
-    if (current && result.replyCount > current.readReplyCount) {
-      setReadCount(current, result.replyCount);
+    if (current && (result.replyCount > current.readReplyCount ||
+        (result.status && result.status !== current.readStatus))) {
+      setReadCount(current, result.replyCount, false, result.status || status);
     }
   } catch (error) {
     const current = currentSessions.find(entry => statusKey(entry) === key);
-    if (current && current.readReplyCount === replyCount) {
-      setReadCount(current, previousCount);
+    if (current && current.readReplyCount === replyCount && current.readStatus === status) {
+      setReadCount(current, previousCount, false, previousStatus);
     }
     logSession("标记已读失败：" + (error.message || error), true);
   }
@@ -1440,7 +1483,8 @@ function selectedChipLabel(container) {
 function updateFilterSummary() {
   const summary = [
     selectedChipLabel(byId("range")),
-    selectedChipLabel(byId("agent"))
+    selectedChipLabel(byId("agent")),
+    hideClosedTerminals ? "隐藏已关闭" : ""
   ].filter(Boolean).join(" · ");
   byId("filterSummary").textContent = summary;
 }
@@ -1472,6 +1516,15 @@ byId("agent").addEventListener("click", function(event) {
   selectChip(byId("agent"), "agent", agentFilter);
   updateFilterSummary();
   load();
+});
+
+byId("hideClosedTerminals").addEventListener("change", function(event) {
+  hideClosedTerminals = event.target.checked === true;
+  updateFilterSummary();
+  const list = byId("list");
+  const scrollTop = list.scrollTop;
+  applySessions(currentSessions, true);
+  list.scrollTop = scrollTop;
 });
 
 byId("refresh").addEventListener("click", function() { load(); });

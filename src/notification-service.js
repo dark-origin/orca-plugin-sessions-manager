@@ -1,4 +1,9 @@
 import fs from "node:fs";
+import {
+  isUnreadState,
+  normalizeRuntimeStatus,
+  resolveReadState
+} from "./status.js";
 
 const SETTINGS_KEY = "notify:settings";
 const STATE_KEY = "notify:state";
@@ -12,6 +17,7 @@ const MAX_CARD_MESSAGE_LENGTH = 4000;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const IMAGE_UPLOAD_TIMEOUT_MS = 15000;
 const FEISHU_API_BASE = "https://open.feishu.cn/open-apis";
+const NOTIFIABLE_STATUSES = new Set(["done", "waiting", "failed"]);
 
 const DEFAULT_NOTIFICATION_SETTINGS = Object.freeze({
   enabled: true,
@@ -81,6 +87,41 @@ function formatLocalTime(at) {
   return new Date(at || Date.now()).toLocaleString("zh-CN", { hour12: false });
 }
 
+function notificationStatus(session) {
+  return normalizeRuntimeStatus(session?.status || "done");
+}
+
+function statusCardMeta(status, unread) {
+  if (status === "waiting") {
+    return {
+      title: "⏳ 任务等待中",
+      template: "orange",
+      label: "等待中",
+      hint: "任务正在等待确认或输入，请打开会话继续处理。",
+      replyTitle: "🤖 最近回复",
+      replyFallback: "（任务正在等待确认或输入）"
+    };
+  }
+  if (status === "failed") {
+    return {
+      title: "❌ 任务执行失败",
+      template: "red",
+      label: "失败",
+      hint: "任务执行失败，请打开会话查看终端日志。",
+      replyTitle: "🤖 最近回复",
+      replyFallback: "（任务执行失败，请查看终端日志）"
+    };
+  }
+  return {
+    title: unread ? "✅ 任务已完成（未读）" : "✅ 任务已完成",
+    template: "green",
+    label: "已完成",
+    hint: null,
+    replyTitle: "🤖 最终回复",
+    replyFallback: "（本次会话没有可展示的模型回复）"
+  };
+}
+
 function plainTextDiv(content) {
   return {
     tag: "div",
@@ -119,6 +160,8 @@ function extractCardImageUrls(session) {
 }
 
 export function buildCompletionCard(session, at, imageKey, imageHint) {
+  const status = notificationStatus(session);
+  const meta = statusCardMeta(status, session.unread === true);
   const title = truncateText(session.title || session.id, 120);
   const agent = session.agent === "rpi" ? "RPI" : "Codex";
   const cwd = truncateText(session.cwd || "-", 300);
@@ -129,16 +172,20 @@ export function buildCompletionCard(session, at, imageKey, imageHint) {
     session.lastMessage);
   const imageUrls = extractCardImageUrls(session);
   const header = {
-    title: { tag: "plain_text", content: "✅ 任务已完成（未读）" },
-    template: "green"
+    title: { tag: "plain_text", content: meta.title },
+    template: meta.template
   };
   header.subtitle = { tag: "plain_text", content: agent + " · " + time };
   const elements = [
     plainTextDiv("会话：" + title),
     plainTextDiv("智能体：" + agent + "    时间：" + time),
     plainTextDiv("路径：" + cwd),
+    plainTextDiv("状态：" + meta.label),
     { tag: "hr" }
   ];
+  if (meta.hint) {
+    elements.push(markdownBlock("状态说明", meta.hint));
+  }
   if (userMessage) {
     elements.push(
       markdownBlock("👤 用户消息", userMessage)
@@ -163,8 +210,7 @@ export function buildCompletionCard(session, at, imageKey, imageHint) {
     });
   }
   elements.push({ tag: "hr" });
-  elements.push(markdownBlock("🤖 最终回复", assistantMessage ||
-    "（本次会话没有可展示的模型回复）"));
+  elements.push(markdownBlock(meta.replyTitle, assistantMessage || meta.replyFallback));
   elements.push({
     tag: "markdown",
     content: "---\n<font color='grey'>会话 ID：" + String(session.id || "-") + "</font>"
@@ -459,18 +505,13 @@ export function createNotificationService(orca, options = {}) {
   async function isUnreadNow(session) {
     try {
       const stored = await orca.storage.get("read:" + session.agent + ":" + session.id);
-      const replyCount = Number(session.replyCount || 0);
-      if (Number.isSafeInteger(stored?.replyCount)) {
-        return replyCount > stored.replyCount;
-      }
-      const legacyReadAt = Number(stored);
-      if (Number.isFinite(legacyReadAt) && legacyReadAt > 0) {
-        const lastReplyAt = Number(session.lastReplyAt);
-        if (Number.isFinite(lastReplyAt) && lastReplyAt > 0) {
-          return lastReplyAt > legacyReadAt;
-        }
-      }
-      return session.unread === true;
+      const readState = resolveReadState(stored, session);
+      return isUnreadState({
+        status: notificationStatus(session),
+        replyCount: Number.isSafeInteger(session.replyCount) ? session.replyCount : 0,
+        readReplyCount: readState.readReplyCount,
+        readStatus: readState.readStatus
+      });
     } catch {
       return session.unread === true;
     }
@@ -478,11 +519,13 @@ export function createNotificationService(orca, options = {}) {
 
   async function sendAlert(session, currentSettings, eventKey) {
     const at = Date.now();
+    const status = notificationStatus(session);
     try {
       orca.panels.post("notifications.alert", {
         sessionId: session.id,
         agent: session.agent,
         title: session.title || session.id,
+        status,
         volume: currentSettings.volume,
         at
       });
@@ -512,7 +555,8 @@ export function createNotificationService(orca, options = {}) {
         currentSettings.webhookUrl,
         buildCompletionCard(session, at, imageKey, imageHint)
       );
-      orca.log("completion notification sent: " + session.agent + ":" + session.id +
+      orca.log("status notification sent: " + session.agent + ":" + session.id +
+        " status=" + status +
         (eventKey ? " event=" + eventKey : ""));
     } catch (error) {
       const message = "飞书通知发送失败：" + (error.message || error);
@@ -526,7 +570,7 @@ export function createNotificationService(orca, options = {}) {
     }
   }
 
-  async function notifyCompletedSessions(sessions) {
+  async function notifySessionStatuses(sessions) {
     const currentSettings = await getSettings();
     const storedState = await readStoredState();
     if (storedState) state = { ...storedState };
@@ -538,10 +582,10 @@ export function createNotificationService(orca, options = {}) {
       if (!session?.id || !session.agent) continue;
       const key = session.agent + ":" + session.id;
       const replyCount = Number.isSafeInteger(session.replyCount) ? session.replyCount : 0;
-      const status = session.status || "done";
+      const status = notificationStatus(session);
       const previous = currentState[key];
       const updatedAt = Number(session.updatedAt) || Date.now();
-      const completedUnread = status === "done" && session.unread === true;
+      const notifiable = NOTIFIABLE_STATUSES.has(status);
       const eventKey = notificationEventKey(session, status);
       const previousStatus = previous?.status || null;
       const previousEvent = typeof previous?.notifiedEvent === "string"
@@ -557,18 +601,18 @@ export function createNotificationService(orca, options = {}) {
       if (!previous) {
         const lastActivity = Number(session.lastReplyAt) || Number(session.updatedAt) || 0;
         shouldNotify = !isInitialSnapshot && currentSettings.enabled &&
-          completedUnread && lastActivity >= startedAt;
+          notifiable && lastActivity >= startedAt;
       } else {
-        if (!isInitialSnapshot && currentSettings.enabled && completedUnread) {
-          const becameDone = previousStatus !== "done" && status === "done";
+        if (!isInitialSnapshot && currentSettings.enabled && notifiable) {
+          const becameDone = previousStatus !== status;
           const eventAlreadyHandled = previousEvent === eventKey ||
-            (previousEvent === null && previousStatus === "done" &&
+            (previousEvent === null && previousStatus === status &&
               replyCount <= notifiedReplyCount);
-          shouldNotify = (becameDone || previousEvent === null) && !eventAlreadyHandled;
+          shouldNotify = becameDone && !eventAlreadyHandled;
         }
       }
 
-      if (shouldNotify && !(await isUnreadNow(session))) {
+      if (shouldNotify && status === "done" && !(await isUnreadNow(session))) {
         shouldNotify = false;
       }
 
@@ -580,7 +624,7 @@ export function createNotificationService(orca, options = {}) {
       } else if (!previous) {
         nextNotifiedEvent = eventKey;
         nextNotifiedReplyCount = replyCount;
-      } else if (status === "done" || !nextNotifiedEvent) {
+      } else if (!nextNotifiedEvent) {
         nextNotifiedEvent = eventKey;
         nextNotifiedReplyCount = Math.max(notifiedReplyCount, replyCount);
       } else if (shouldNotify) {
@@ -637,7 +681,7 @@ export function createNotificationService(orca, options = {}) {
         const snapshot = pendingSessions;
         pendingSessions = null;
         try {
-          await notifyCompletedSessions(snapshot);
+          await notifySessionStatuses(snapshot);
         } catch (error) {
           orca.log("notification check failed: " + error.message);
         }

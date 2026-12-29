@@ -1,6 +1,6 @@
 import { createAgentRuntime } from "./src/agent-runtime.js";
 import { scanCodexSessions, scanRpiSessions } from "./src/session-catalog.js";
-import { normalizeRuntimeStatus } from "./src/status.js";
+import { isUnreadState, normalizeRuntimeStatus, resolveReadState } from "./src/status.js";
 import { resolveMovedCwd } from "./src/workspace-paths.js";
 import { watchSessionFiles } from "./src/session-watcher.js";
 import { createNotificationService } from "./src/notification-service.js";
@@ -95,14 +95,13 @@ async function readStoredSessionState(orca, session) {
     orca.storage.get("term:" + keyPrefix),
     orca.storage.get("status:" + keyPrefix)
   ]);
-  const readValue = read.value;
-  const legacyReadAt = Number.isFinite(Number(readValue)) ? Number(readValue) : 0;
-  const legacyCount = legacyReadAt && session.lastReplyAt &&
-    session.lastReplyAt <= legacyReadAt ? session.replyCount : 0;
-  session.readReplyCount = Number.isSafeInteger(readValue?.replyCount)
-    ? readValue.replyCount
-    : legacyCount;
-  if (read.status === "rejected") session.readReplyCount = null;
+  const readState = resolveReadState(read.value, session);
+  session.readReplyCount = readState.readReplyCount;
+  session.readStatus = readState.readStatus;
+  if (read.status === "rejected") {
+    session.readReplyCount = null;
+    session.readStatus = null;
+  }
   const terminalValue = terminal.value;
   session.terminalId = typeof terminalValue === "string" && terminalValue ? terminalValue : null;
   const storedStatus = status.value ? normalizeRuntimeStatus(status.value) : null;
@@ -127,8 +126,7 @@ function applyRuntimeStatus(sessions, runningAgents, agentRuntime) {
       session.workspaceId = runningAgent.workspaceId;
     }
     session.status = agentRuntime.resolveTerminalState(runningAgent) || session.status || "done";
-    session.unread = session.status === "done" && session.readReplyCount !== null &&
-      session.replyCount > session.readReplyCount;
+    session.unread = isUnreadState(session);
   }
 }
 
@@ -162,10 +160,12 @@ export default function activate(orca) {
 
     let workspaces = [];
     let workspacesTruncated = false;
+    let workspaceListIncomplete = true;
     try {
       const workspaceResult = await orca.host.call("workspace.list");
       workspaces = workspaceResult?.workspaces || [];
       workspacesTruncated = workspaceResult?.truncated === true;
+      workspaceListIncomplete = false;
     } catch (error) {
       orca.log("workspace list for cwd refresh failed: " + error.message);
     }
@@ -174,7 +174,7 @@ export default function activate(orca) {
     }
 
     let runningAgents = [];
-    let runningAgentsIncomplete = false;
+    let runningAgentsIncomplete = true;
     try {
       const agentResult = await agentRuntime.listAllAgents(workspaces);
       runningAgents = agentResult.agents;
@@ -190,7 +190,7 @@ export default function activate(orca) {
       sessions,
       workspaces,
       runningAgents,
-      workspacesTruncated,
+      workspacesTruncated || workspaceListIncomplete,
       runningAgentsIncomplete
     );
 
@@ -208,12 +208,14 @@ export default function activate(orca) {
     }
     let workspaces = [];
     let workspacesTruncated = false;
+    let workspaceListIncomplete = true;
     let runningAgents = [];
-    let runningAgentsIncomplete = false;
+    let runningAgentsIncomplete = true;
     try {
       const workspaceResult = await orca.host.call("workspace.list");
       workspaces = workspaceResult?.workspaces || [];
       workspacesTruncated = workspaceResult?.truncated === true;
+      workspaceListIncomplete = false;
       const agentResult = await agentRuntime.listAllAgents(workspaces);
       runningAgents = agentResult.agents;
       runningAgentsIncomplete = agentResult.incomplete;
@@ -230,7 +232,7 @@ export default function activate(orca) {
       sessions,
       workspaces,
       runningAgents,
-      workspacesTruncated,
+      workspacesTruncated || workspaceListIncomplete,
       runningAgentsIncomplete
     );
     const sorted = sortByUpdated(sessions).slice(0, query.limit);
@@ -276,15 +278,22 @@ export default function activate(orca) {
 
   orca.panels.handle("sessions.markRead", async input => {
     assertSessionRef(input);
-    if (!Number.isSafeInteger(input.replyCount) || input.replyCount < 1) {
+    if (!Number.isSafeInteger(input.replyCount) || input.replyCount < 0) {
       throw new Error("无效的回复序号");
     }
+    if (typeof input.status !== "string" || !input.status) {
+      throw new Error("无效的会话状态");
+    }
+    const status = normalizeRuntimeStatus(input.status);
     const key = "read:" + input.agent + ":" + input.id;
     const stored = await orca.storage.get(key);
-    const previous = Number.isSafeInteger(stored?.replyCount) ? stored.replyCount : 0;
+    const previousState = resolveReadState(stored, input);
+    const previous = previousState.readReplyCount;
     const replyCount = Math.max(previous, input.replyCount);
-    if (replyCount > previous) await orca.storage.set(key, { replyCount });
-    return { ok: true, replyCount };
+    if (replyCount > previous || previousState.readStatus !== status) {
+      await orca.storage.set(key, { replyCount, status });
+    }
+    return { ok: true, replyCount, status };
   });
 
   orca.panels.handle("sessions.focus", (input, context) =>
@@ -319,12 +328,14 @@ export default function activate(orca) {
       const sessions = await scanSessions("all", MAX_LIMIT, 0);
       let workspaces = [];
       let workspacesTruncated = false;
+      let workspaceListIncomplete = true;
       let runningAgents = [];
-      let runningAgentsIncomplete = false;
+      let runningAgentsIncomplete = true;
       try {
         const workspaceResult = await orca.host.call("workspace.list");
         workspaces = workspaceResult?.workspaces || [];
         workspacesTruncated = workspaceResult?.truncated === true;
+        workspaceListIncomplete = false;
         const agentResult = await agentRuntime.listAllAgents(workspaces);
         runningAgents = agentResult.agents;
         runningAgentsIncomplete = agentResult.incomplete;
@@ -340,7 +351,7 @@ export default function activate(orca) {
         sessions,
         workspaces,
         runningAgents,
-        workspacesTruncated,
+        workspacesTruncated || workspaceListIncomplete,
         runningAgentsIncomplete
       );
       await service.scheduleCheck(sortByUpdated(sessions).slice(0, MAX_LIMIT));
@@ -362,7 +373,7 @@ export default function activate(orca) {
       await orca.host.call("statusBar.update", {
         id: "rpi-sessions-notify",
         tone: enabled ? "accent" : "neutral",
-        tooltip: enabled ? "RPI Sessions 任务完成提醒已启用" : "RPI Sessions 任务完成提醒已关闭"
+        tooltip: enabled ? "RPI Sessions 状态提醒已启用" : "RPI Sessions 状态提醒已关闭"
       });
     } catch (error) {
       orca.log("status bar update failed: " + error.message);
